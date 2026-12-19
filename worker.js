@@ -10,10 +10,13 @@
  * 管理群必须开启话题选项，并将机器人设为管理员。
  *
  * 管理命令（管理群 General 和用户专属话题均可用）：
- * 自动封禁：
- *   只统计用户消息命中屏蔽词的次数。
- *   达到规则后永久写入 ban:<用户ID>，需管理员手动 /unban。
- *   默认关闭；先 /autoban_set 设置规则，再 /autoban_on 开启。
+ * 关键词过滤开启时，命中屏蔽词即永久封禁，没有单独的自动封禁
+ *   开关或窗口/次数配置，需管理员手动 /unban；过滤关闭则不检测。
+ *   静默封禁（/silent_ban_on、/silent_ban_off）开启时，命中封禁
+ *   不发任何提醒（管理群与被封用户都不发，新用户也不建话题）；
+ *   关闭时照常在话题里提醒。每次封禁都记录时间、原因与原文
+ *   （ban_info:<用户ID>），/banned 分页看名单，
+ *   /banned <ID或@用户名> 看详情。
  *
  * 刷屏禁言：
  *   统计用户发消息的条数（不看内容），窗口内达到次数就禁言，
@@ -70,17 +73,14 @@ const ADMIN_HELP_TEXT = [
   "",
   "/ban - 封禁该用户",
   "/unban - 解除封禁",
-  "/banned - 查看封禁名单",
   "/words - 查看使用屏蔽词",
   "/addword 关键词 - 添加屏蔽词",
   "/delword 关键词 - 删除屏蔽词",
   "/filter_on - 开启过滤",
   "/filter_off - 关闭过滤",
-  "",
-  "/autoban_set 10m 3 - 设置自动封禁规则",
-  "/autoban_reset - 清空命中记录",
-  "/autoban_on - 开启自动封禁",
-  "/autoban_off - 关闭自动封禁",
+  "/silent_ban_on - 开启静默封禁",
+  "/silent_ban_off - 关闭静默封禁",
+  "/banned - 封禁名单+ID/用户名查看详情",
   "",
   "/spam_set 1m 5 10m - 设置刷屏禁言规则",
   "/spam_reset - 清空计数/解除禁言",
@@ -105,16 +105,14 @@ const ADMIN_COMMANDS = [
   { command: "stats", description: "统计与设置" },
   { command: "ban", description: "封禁该用户" },
   { command: "unban", description: "解除封禁" },
-  { command: "banned", description: "查看封禁名单" },
   { command: "words", description: "查看使用屏蔽词" },
   { command: "addword", description: "添加屏蔽词" },
   { command: "delword", description: "删除屏蔽词" },
   { command: "filter_on", description: "开启过滤" },
   { command: "filter_off", description: "关闭过滤" },
-  { command: "autoban_set", description: "设置自动封禁规则" },
-  { command: "autoban_reset", description: "清空命中记录" },
-  { command: "autoban_on", description: "开启自动封禁" },
-  { command: "autoban_off", description: "关闭自动封禁" },
+  { command: "silent_ban_on", description: "开启静默封禁" },
+  { command: "silent_ban_off", description: "关闭静默封禁" },
+  { command: "banned", description: "封禁名单+ID/用户名查看详情" },
   { command: "spam_set", description: "设置刷屏禁言规则" },
   { command: "spam_reset", description: "清空计数/解除禁言" },
   { command: "spam_on", description: "开启刷屏禁言" },
@@ -124,11 +122,15 @@ const ADMIN_COMMANDS = [
   { command: "setmenu", description: "刷新菜单" }
 ];
 
-const ADMIN_COMMAND_NAMES = new Set(ADMIN_COMMANDS.map(item => "/" + item.command));
+const ADMIN_COMMAND_NAMES = new Set([
+  ...ADMIN_COMMANDS.map(item => "/" + item.command),
+  // 已移除/合并的旧管理命令，私聊侧同样拦截，不转发给管理员。
+  "/autoban", "/autoban_set", "/autoban_reset", "/autoban_on", "/autoban_off", "/spam"
+]);
 
 // 命令菜单版本号：改动 USER_COMMANDS / ADMIN_COMMANDS 后改这个值，
 // Worker 下次冷启动时自动重新注册菜单，不用手动跑 /setmenu。
-const MENU_VERSION = "2026-12-10-menu-desc";
+const MENU_VERSION = "2026-12-20-help-order";
 
 async function ensureMenuRegistered(env) {
   try {
@@ -602,25 +604,109 @@ async function containsBlockedWord(text, env) {
   return words.find(word => lower.includes(String(word).toLowerCase())) || null;
 }
 
-async function getAutoBanConfig(env) {
-  const raw = await env.BOT_DATA.get("config:autoban");
-  if (!raw) {
-    return { enabled: false, windowMs: 10 * 60 * 1000, threshold: 3 };
-  }
-  try {
-    const value = JSON.parse(raw);
-    return {
-      enabled: value.enabled === true,
-      windowMs: Number(value.windowMs) > 0 ? Number(value.windowMs) : 10 * 60 * 1000,
-      threshold: Number(value.threshold) > 0 ? Math.floor(Number(value.threshold)) : 3
-    };
-  } catch {
-    return { enabled: false, windowMs: 10 * 60 * 1000, threshold: 3 };
+// 静默封禁开关：开启时自动封禁不发任何提醒（管理群、被封用户
+// 都不发，新用户也不建话题/发新用户卡），只留封禁记录供
+// /banned 查看；关闭时照常提醒。默认关闭。
+async function getSilentBanEnabled(env) {
+  return (await env.BOT_DATA.get("config:silent_ban")) === "1";
+}
+
+async function setSilentBanEnabled(enabled, env) {
+  await env.BOT_DATA.put("config:silent_ban", enabled ? "1" : "0");
+}
+
+// 封禁并记录时间、原因与原文，供 /banned <ID> 查看。
+// 已有封禁记录时保留最初那条（最初为什么被封最有参考价值），
+// 不被后续手动封禁/关话题覆盖。
+async function banUser(userId, info, env) {
+  await env.BOT_DATA.put(`ban:${userId}`, "1");
+  const existing = await env.BOT_DATA.get(`ban_info:${userId}`);
+  if (!existing) {
+    await env.BOT_DATA.put(`ban_info:${userId}`, JSON.stringify({
+      time: Date.now(),
+      reason: String(info?.reason || "未记录"),
+      text: String(info?.text || ""),
+      source: String(info?.source || "")
+    }));
   }
 }
 
-async function saveAutoBanConfig(config, env) {
-  await env.BOT_DATA.put("config:autoban", JSON.stringify(config));
+async function unbanUser(userId, env) {
+  await env.BOT_DATA.delete(`ban:${userId}`);
+  await env.BOT_DATA.delete(`ban_info:${userId}`);
+  await env.BOT_DATA.delete(`topic_closed:${userId}`);
+}
+
+async function getBanInfo(userId, env) {
+  const raw = await env.BOT_DATA.get(`ban_info:${userId}`);
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    return value && typeof value === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+// 封禁时间统一按 UTC+8 显示。
+function formatBanTime(time) {
+  const ms = Number(time);
+  if (!Number.isFinite(ms) || ms <= 0) return "无记录";
+  const d = new Date(ms + 8 * 3600 * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ` +
+    `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}（UTC+8）`;
+}
+
+const BANNED_PAGE_SIZE = 20;
+
+// 封禁名单一页：按封禁时间从新到旧排，没有记录的旧封禁排在
+// 最后（按 ID 从大到小）。返回文本与翻页按钮（只有一页时无按钮）。
+async function buildBannedListPage(page, env) {
+  const ids = [];
+  let cursor;
+  do {
+    const listed = await env.BOT_DATA.list({
+      prefix: "ban:",
+      limit: 1000,
+      ...(cursor ? { cursor } : {})
+    });
+    for (const item of listed.keys) ids.push(item.name.slice(4));
+    cursor = listed.list_complete ? null : listed.cursor;
+  } while (cursor);
+
+  if (!ids.length) {
+    return { text: "目前没有封禁用户。", replyMarkup: null };
+  }
+
+  const times = new Map();
+  for (let i = 0; i < ids.length; i += 50) {
+    const chunk = ids.slice(i, i + 50);
+    const infos = await Promise.all(chunk.map(id => getBanInfo(id, env)));
+    chunk.forEach((id, index) => times.set(id, Number(infos[index]?.time) || 0));
+  }
+  ids.sort((a, b) => (times.get(b) - times.get(a)) || (Number(b) - Number(a)));
+
+  const totalPages = Math.ceil(ids.length / BANNED_PAGE_SIZE);
+  const current = Math.min(Math.max(1, Math.floor(page) || 1), totalPages);
+  const start = (current - 1) * BANNED_PAGE_SIZE;
+  const lines = ids.slice(start, start + BANNED_PAGE_SIZE)
+    .map((id, index) => `${start + index + 1}. ${id}`);
+  const text = [
+    `🚫 封禁名单（共 ${ids.length} 人，第 ${current}/${totalPages} 页）`,
+    ...lines,
+    "",
+    "查看详情：/banned 用户ID 或 @用户名"
+  ].join("\n");
+
+  let replyMarkup = null;
+  if (totalPages > 1) {
+    const buttons = [];
+    if (current > 1) buttons.push({ text: "⬅️ 上一页", callback_data: `banned:${current - 1}` });
+    if (current < totalPages) buttons.push({ text: "下一页 ➡️", callback_data: `banned:${current + 1}` });
+    replyMarkup = { inline_keyboard: [buttons] };
+  }
+  return { text, replyMarkup };
 }
 
 function formatDuration(ms) {
@@ -644,47 +730,8 @@ function parseDuration(value) {
   return ms;
 }
 
-async function recordAutoBanHit(userId, blockedWord, env) {
-  const config = await getAutoBanConfig(env);
-  if (!config.enabled) return { enabled: false, count: 0, banned: false };
-
-  const now = Date.now();
-  const key = `autoban_hits:${userId}`;
-  let hits = [];
-  const raw = await env.BOT_DATA.get(key);
-
-  if (raw) {
-    try {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) hits = parsed;
-    } catch {
-      hits = [];
-    }
-  }
-
-  const cutoff = now - config.windowMs;
-  hits = hits.filter(item =>
-    item && Number(item.time) >= cutoff && Number(item.time) <= now
-  );
-  hits.push({ time: now, word: String(blockedWord || "") });
-
-  const ttl = Math.max(60, Math.ceil(config.windowMs / 1000) + 60);
-  await env.BOT_DATA.put(key, JSON.stringify(hits), { expirationTtl: ttl });
-
-  if (hits.length >= config.threshold) {
-    await env.BOT_DATA.put(`ban:${userId}`, "1");
-    return { enabled: true, count: hits.length, banned: true, config };
-  }
-
-  return { enabled: true, count: hits.length, banned: false, config };
-}
-
-async function clearAutoBanHits(userId, env) {
-  await env.BOT_DATA.delete(`autoban_hits:${userId}`);
-}
-
 // ---------- 刷屏禁言（按消息条数：窗口内发够次数就禁言） ----------
-// 与自动封禁并列：自动封禁看「命中屏蔽词次数」，刷屏禁言看「发消息
+// 刷屏禁言看「发消息
 // 条数」。配置存 config:spam（默认关闭，窗口 1 分钟 / 5 条 / 禁言
 // 10 分钟）；muteMs = 0 表示永久禁言。计数存 spam:<userId>（时间戳
 // 数组，滑窗修剪），禁言状态存 muted:<userId>（"perm" 或到期时间）。
@@ -1668,6 +1715,9 @@ async function completeVerification(userId, env) {
   // 「已转给管理员」而消息实际卡死（2026-12-02 实测）。补发后仍有
   // 残留时改用如实文案，残留会在用户下次发消息时自愈补发。
   await replayHeldMessages(userId, env);
+  // 回放中触发自动封禁：封禁提醒已按静默设置处理，这里不再发
+  // 「验证通过、消息已转发」的成功通知。
+  if (await isBanned(userId, env)) return;
   const stillHeld = await env.BOT_DATA.get(`vhold:${userId}`);
   await tg("sendMessage", {
     chat_id: Number(userId),
@@ -1713,6 +1763,29 @@ async function handleCallbackQuery(query, env) {
       }, env);
     } catch {}
   };
+  if (data.startsWith("banned:")) {
+    if (!chat || chat.id !== adminChatId(env) ||
+        !(await isGroupAdmin({ from: query.from }, env))) {
+      await answer("只有管理群管理员可以查看封禁名单。");
+      return;
+    }
+    const page = Number(data.slice("banned:".length));
+    const listed = await buildBannedListPage(page, env);
+    await answer();
+    if (messageId) {
+      try {
+        await tg("editMessageText", {
+          chat_id: chat.id,
+          message_id: messageId,
+          text: listed.text,
+          ...(listed.replyMarkup ? { reply_markup: listed.replyMarkup } : {})
+        }, env);
+      } catch (e) {
+        console.error("banned list page edit failed:", e?.message || String(e));
+      }
+    }
+    return;
+  }
   if (!userId || !chat || chat.type !== "private") {
     await answer();
     return;
@@ -1894,7 +1967,45 @@ async function processUserMessage(message, env, opts = {}) {
   const userId = String(message.from.id);
   const adminId = adminChatId(env);
 
+  // 已封禁直接丢弃：验证回放时前一条触发自动封禁，后面的扣留
+  // 消息不能再被转发进管理群。
+  if (await isBanned(userId, env)) return;
+
   const saved = await saveProfile(message.from, env);
+  const text = message.text || message.caption || "";
+  const blocked = await containsBlockedWord(text, env);
+
+  // 过滤开启时命中屏蔽词即封禁，先于建话题处理：
+  // 静默封禁开启时不建话题、不发新用户卡、两边都不提醒，
+  // 只留封禁记录；关闭时照常建话题并在话题里提醒。
+  if (blocked) {
+    await banUser(userId, {
+      reason: `命中屏蔽词「${blocked}」`,
+      text,
+      source: "autoban"
+    }, env);
+    if (await getSilentBanEnabled(env)) return;
+
+    const threadId = await getTopicForUser(userId, message.from, env);
+    await tg("sendMessage", {
+      chat_id: message.chat.id,
+      text: "你的消息命中屏蔽规则，已被系统自动封禁。"
+    }, env);
+    await withTopicRetry(userId, message.from, env, threadId, tid =>
+      tg("sendMessage", {
+        chat_id: adminId,
+        message_thread_id: tid,
+        text: [
+          "🚫 用户已触发自动封禁",
+          `命中关键词：${blocked}`,
+          `用户 ID：${userId}`,
+          `查看原文：/banned ${userId}`
+        ].join("\n")
+      }, env)
+    );
+    return;
+  }
+
   let threadId = await getTopicForUser(userId, message.from, env);
 
   if (!saved.isNew && saved.changed) {
@@ -1933,41 +2044,6 @@ async function processUserMessage(message, env, opts = {}) {
       threadId = r.threadId;
       return;
     }
-  }
-
-  const text = message.text || message.caption || "";
-  const blocked = await containsBlockedWord(text, env);
-
-  if (blocked) {
-    const autoBan = await recordAutoBanHit(userId, blocked, env);
-
-    await tg("sendMessage", {
-      chat_id: message.chat.id,
-      text: autoBan.banned
-        ? "你的消息命中屏蔽规则次数过多，已被系统自动封禁。"
-        : "你的消息包含暂不允许发送的关键词，未转发给管理员。"
-    }, env);
-
-    const adminNotice = [
-      autoBan.banned ? "🚫 用户已触发自动封禁" : "⚠️ 消息被关键词过滤",
-      `命中关键词：${blocked}`,
-      `用户 ID：${userId}`,
-      ...(autoBan.enabled ? [
-        `当前窗口命中：${autoBan.count}/${autoBan.config.threshold}`,
-        `统计窗口：${formatDuration(autoBan.config.windowMs)}`,
-        ...(autoBan.banned ? ["封禁方式：自动永久封禁"] : [])
-      ] : [])
-    ].join("\n");
-
-    const r = await withTopicRetry(userId, message.from, env, threadId, tid =>
-      tg("sendMessage", {
-        chat_id: adminId,
-        message_thread_id: tid,
-        text: adminNotice
-      }, env)
-    );
-    threadId = r.threadId;
-    return;
   }
 
   // 用户在私聊里引用了某条消息时，把它解析成话题里对应的消息 id，
@@ -2075,19 +2151,20 @@ async function handleMessage(message, env, ctx) {
     }
   }
 
-  if (await isBanned(userId, env)) {
-    await tg("sendMessage", {
-      chat_id: message.chat.id,
-      text: "你目前无法向此机器人发送消息。"
-    }, env);
-    return;
-  }
-
   // 话题已关闭（= 封禁）：只回一句提醒，不转发、不重建。
+  // 放在封禁判断前面，关话题的用户收到的是会话已关闭的提醒。
   if ((await env.BOT_DATA.get(`topic_closed:${userId}`)) === "1") {
     await tg("sendMessage", {
       chat_id: message.chat.id,
       text: "该会话已被管理员关闭，你目前无法发送消息。"
+    }, env);
+    return;
+  }
+
+  if (await isBanned(userId, env)) {
+    await tg("sendMessage", {
+      chat_id: message.chat.id,
+      text: "你目前无法向此机器人发送消息。"
     }, env);
     return;
   }
@@ -2138,9 +2215,25 @@ async function handleTopicCloseEvent(message, env) {
   if (!userId) return true;
   if (closed) {
     await env.BOT_DATA.put(`topic_closed:${userId}`, "1");
+    // 关话题 = 封禁：写入封禁名单并记录原因。已因自动封禁/
+    // 手动封禁在名单里的保留原记录，不被关话题覆盖。
+    if (!(await isBanned(userId, env))) {
+      await banUser(userId, {
+        reason: "管理员关闭话题",
+        text: "",
+        source: "topic_close"
+      }, env);
+    }
     console.warn(`[topic] closed for user ${userId}, thread ${threadId}`);
   } else {
     await env.BOT_DATA.delete(`topic_closed:${userId}`);
+    // 解锁话题 = 解除封禁，但只解除关话题带来的那次封禁；
+    // 自动封禁/手动封禁的记录不因重开话题被清掉。
+    const info = await getBanInfo(userId, env);
+    if (info?.source === "topic_close") {
+      await env.BOT_DATA.delete(`ban:${userId}`);
+      await env.BOT_DATA.delete(`ban_info:${userId}`);
+    }
     console.warn(`[topic] reopened for user ${userId}, thread ${threadId}`);
   }
   return true;
@@ -2196,30 +2289,32 @@ async function handleAdminCommand(message, text, env) {
   const knownCommands = new Set([
     "/start", "/help", "/ping", "/stats", "/setmenu",
     "/ban", "/unban", "/banned",
+    "/silent_ban_on", "/silent_ban_off",
     "/addword", "/delword", "/words",
     "/filter_on", "/filter_off",
-    "/autoban_set", "/autoban", "/autoban_on",
-    "/autoban_off", "/autoban_reset",
-    "/spam_set", "/spam", "/spam_on",
+    "/spam_set", "/spam_on",
     "/spam_off", "/spam_reset"
   ]);
 
-  if (!knownCommands.has(command)) return false;
-
-  // 仅允许管理群创建者或管理员使用管理命令。
-  if (!(await isGroupAdmin(message, env))) {
-    const denied = { chat_id: chatId, text: "⛔ 只有管理群管理员可以使用管理指令。" };
-    if (threadId) denied.message_thread_id = threadId;
-    await tg("sendMessage", denied, env);
-    return true;
-  }
-
-  const reply = async value => {
+  const reply = async (value, replyMarkup) => {
     const body = { chat_id: chatId, text: value };
     // General 中有些客户端会传入 thread_id；有值就回复到原话题，没有则发到群主聊天区。
     if (threadId) body.message_thread_id = threadId;
+    if (replyMarkup) body.reply_markup = replyMarkup;
     await tg("sendMessage", body, env);
   };
+
+  // 仅允许管理群创建者或管理员使用管理命令。
+  if (!(await isGroupAdmin(message, env))) {
+    await reply("⛔ 只有管理群管理员可以使用管理指令。");
+    return true;
+  }
+
+  // 没有的指令统一这样回，不转发给用户。
+  if (!knownCommands.has(command)) {
+    await reply("没这个指令，点左下角菜单或发 /help 查看全部指令。");
+    return true;
+  }
 
   // 用户专属话题存在 topic_user 映射；General 通常没有。
   const topicUserId = threadId
@@ -2261,12 +2356,12 @@ async function handleAdminCommand(message, text, env) {
       return total;
     };
 
-    const [userCount, banCount, words, filterEnabled, autoBan, spam] = await Promise.all([
+    const [userCount, banCount, words, filterEnabled, silentBanEnabled, spam] = await Promise.all([
       countKeys("profile:"),
       countKeys("ban:"),
       getWords(env),
       getFilterEnabled(env),
-      getAutoBanConfig(env),
+      getSilentBanEnabled(env),
       getSpamConfig(env)
     ]);
 
@@ -2277,7 +2372,7 @@ async function handleAdminCommand(message, text, env) {
       `封禁用户：${banCount}`,
       `屏蔽词数：${words.length} 个`,
       `关键过滤：${filterEnabled ? "开启" : "关闭"}`,
-      `自动封禁：${autoBan.enabled ? `开启（${formatDuration(autoBan.windowMs)}内命中 ${autoBan.threshold} 次）` : "关闭"}`,
+      `静默封禁：${silentBanEnabled ? "开启" : "关闭"}`,
       `刷屏禁言：${spam.enabled ? `开启（${formatDuration(spam.windowMs)}内 ${spam.threshold} 条，禁言 ${spam.muteMs > 0 ? formatDuration(spam.muteMs) : "永久"}）` : "关闭"}`
     ].join("\n"));
     return true;
@@ -2308,7 +2403,12 @@ async function handleAdminCommand(message, text, env) {
     }
 
     if (command === "/ban") {
-      await env.BOT_DATA.put(`ban:${targetId}`, "1");
+      await banUser(targetId, {
+        reason: "管理员手动封禁",
+        // 管理员引用某条消息发 /ban 时，把被引用消息记为原文。
+        text: message.reply_to_message?.text || message.reply_to_message?.caption || "",
+        source: "manual"
+      }, env);
       const profileRaw = await env.BOT_DATA.get(`profile:${targetId}`);
       let label = `用户 ID：${targetId}`;
       if (profileRaw) {
@@ -2323,20 +2423,67 @@ async function handleAdminCommand(message, text, env) {
       }
       await reply(`🚫 已封禁用户\n${label}`);
     } else {
-      await env.BOT_DATA.delete(`ban:${targetId}`);
-      await env.BOT_DATA.delete(`topic_closed:${targetId}`);
-      await clearAutoBanHits(targetId, env);
-      await reply(`✅ 已解除用户 ${targetId} 的封禁，并清空其自动封禁命中记录。`);
+      await unbanUser(targetId, env);
+      await reply(`✅ 已解除用户 ${targetId} 的封禁。`);
     }
     return true;
   }
 
   if (command === "/banned") {
-    const listed = await env.BOT_DATA.list({ prefix: "ban:", limit: 100 });
-    const ids = listed.keys.map(item => item.name.slice(4));
-    await reply(ids.length
-      ? `封禁名单（最多显示 100 个）：\n${ids.map((id, index) => `${index + 1}. ${id}`).join("\n")}`
-      : "目前没有封禁用户。");
+    // 不带参数：名单分页，每页 20 个 ID，超过一页带翻页按钮。
+    if (!arg) {
+      const listed = await buildBannedListPage(1, env);
+      await reply(listed.text, listed.replyMarkup);
+      return true;
+    }
+    // 带 ID 或 @用户名：封禁详情（时间、原因、原文、主页按钮）。
+    const targetId = await resolveUserId(arg, env);
+    if (!targetId) {
+      await reply(
+        `无法找到用户：${arg}\n` +
+        "用户名方式仅支持曾经向机器人发送过消息、已保存资料的用户；请检查用户名或改用数字 ID。"
+      );
+      return true;
+    }
+    if (!(await isBanned(targetId, env))) {
+      await reply(`用户 ${targetId} 不在封禁名单里。`);
+      return true;
+    }
+    const info = await getBanInfo(targetId, env);
+    let nickname = "未设置";
+    let username = "未设置";
+    const profileRaw = await env.BOT_DATA.get(`profile:${targetId}`);
+    if (profileRaw) {
+      try {
+        const profile = JSON.parse(profileRaw);
+        nickname = profile.display || "未设置";
+        username = profile.username ? "@" + profile.username : "未设置";
+      } catch {}
+    }
+    const original = info?.text
+      ? (info.text.length > 1000 ? info.text.slice(0, 1000) + "…" : info.text)
+      : "无记录";
+    await reply([
+      "🚫 封禁详情",
+      `用户 ID：${targetId}`,
+      `昵称：${nickname}`,
+      `用户名：${username}`,
+      `封禁时间：${info ? formatBanTime(info.time) : "无记录（记录功能上线前封禁）"}`,
+      `封禁原因：${info?.reason || "无记录（记录功能上线前封禁）"}`,
+      `当时原文：${original}`
+    ].join("\n"), profileButton(targetId));
+    return true;
+  }
+
+  if (command === "/silent_ban_on") {
+    await setSilentBanEnabled(true, env);
+    await reply("🔕 静默封禁已开启：自动封禁时不再发提醒，封禁记录用 /banned 查看。");
+    return true;
+  }
+
+  if (command === "/silent_ban_off") {
+    await setSilentBanEnabled(false, env);
+    await reply("🔔 静默封禁已关闭：自动封禁时会在话题里提醒。");
     return true;
   }
 
@@ -2389,71 +2536,6 @@ async function handleAdminCommand(message, text, env) {
     return true;
   }
 
-  if (command === "/autoban_set") {
-    const match = arg.match(/^(\d+[smhd])\s+(\d+)$/i);
-    if (!match) {
-      await reply("用法：/autoban_set 10m 3\n时间单位：s 秒、m 分钟、h 小时、d 天；最大 30 天。");
-      return true;
-    }
-
-    const windowMs = parseDuration(match[1]);
-    const threshold = Number(match[2]);
-    if (!windowMs || !Number.isSafeInteger(threshold) || threshold < 1 || threshold > 1000) {
-      await reply("规则无效：时间窗口最大 30 天，命中次数必须为 1 至 1000。");
-      return true;
-    }
-
-    const old = await getAutoBanConfig(env);
-    await saveAutoBanConfig({
-      enabled: old.enabled,
-      windowMs,
-      threshold
-    }, env);
-
-    await reply(
-      `✅ 自动封禁规则已设置\n${formatDuration(windowMs)} 内命中屏蔽词 ${threshold} 次，触发自动永久封禁。\n当前状态：${old.enabled ? "已开启" : "未开启"}`
-    );
-    return true;
-  }
-
-  if (command === "/autoban") {
-    await reply("自动封禁设置已合并到 /stats，请使用 /stats 查看。");
-    return true;
-  }
-
-  if (command === "/autoban_on") {
-    const config = await getAutoBanConfig(env);
-    config.enabled = true;
-    await saveAutoBanConfig(config, env);
-    await reply("✅ 自动封禁已开启。");
-    return true;
-  }
-
-  if (command === "/autoban_off") {
-    const config = await getAutoBanConfig(env);
-    config.enabled = false;
-    await saveAutoBanConfig(config, env);
-    await reply("⏸ 自动封禁已关闭；关键词过滤仍按原设置运行。");
-    return true;
-  }
-
-  if (command === "/autoban_reset") {
-    if (!arg) {
-      await reply("用法：/autoban_reset 用户ID 或 @用户名");
-      return true;
-    }
-
-    const targetId = await resolveUserId(arg, env);
-    if (!targetId) {
-      await reply(`无法找到用户：${arg}\n请确认该用户曾向机器人发送过消息，且用户名正确。`);
-      return true;
-    }
-
-    await clearAutoBanHits(targetId, env);
-    await reply(`✅ 已清空用户 ${targetId} 的自动封禁命中记录；不会自动解除已有封禁。`);
-    return true;
-  }
-
   if (command === "/spam_set") {
     const match = arg.match(/^(\d+[smhd])\s+(\d+)(?:\s+(\d+[smhd]))?$/i);
     if (!match) {
@@ -2480,11 +2562,6 @@ async function handleAdminCommand(message, text, env) {
     await reply(
       `✅ 刷屏禁言规则已设置\n${formatDuration(windowMs)} 内发送 ${threshold} 条消息，禁言 ${muteMs > 0 ? formatDuration(muteMs) : "永久"}。\n当前状态：${old.enabled ? "已开启" : "未开启"}`
     );
-    return true;
-  }
-
-  if (command === "/spam") {
-    await reply("刷屏禁言设置已合并到 /stats，请使用 /stats 查看。");
     return true;
   }
 

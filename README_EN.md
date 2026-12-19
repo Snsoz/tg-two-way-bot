@@ -18,15 +18,15 @@ No server needed; the Cloudflare free plan is enough.
 - **Profile update alerts**: when a user changes their display name or username, the topic gets an update card and the topic name is updated to match.
 - **Topic self-healing**: if an admin deletes a user's topic, the bot automatically recreates it when that user messages again and keeps forwarding — no messages are lost (older versions silently dropped messages when the mapping broke).
 - **Info card fault tolerance**: if sending the info card fails when a topic is created, it retries once and never blocks message forwarding; held messages replayed after verification are processed one by one, so one failure doesn't affect the rest.
-- **Human verification (Mini App slider puzzle)**: unverified users (including users from before this feature launched) have their first private message held, and the bot sends a verification button. They open the Mini App, drag the slider to complete the puzzle, and after passing, the held messages are forwarded automatically — nothing is lost. Verification is done once and never asked again. The slider is the primary method: after 2 failed drags, the verification page opens a quiz fallback (one general-knowledge question, four options to tap; a correct answer also passes; 3 wrong answers trigger a 1-minute cooldown), so people who struggle with the slider still have a way through. Also, if the verification page won't load on some networks, the verification prompt has a "📵 Can't open the page? Answer in chat" button that runs the same quiz entirely inside the Telegram chat with no external network needed — as long as you can chat with the bot, you can complete verification. Puzzle images are generated locally by the Worker from a random seed; the gap position exists only on the server and the page never sees the answer, and the result is sent back with a Telegram signature check, so scripts can't forge it.
+- **Human verification (quiz first, slider fallback)**: unverified users (including users from before this feature launched) have their first private message held, and the bot sends a verification prompt. Tapping "🧮 答题验证（推荐）" (quiz verification, recommended) opens the verification page with a three-number arithmetic question (a ± b ± c = ?, answer within 0–20, four options to tap, the correct answer kept server-side only); questions expire after 5 minutes, a wrong answer brings a new question, and 3 wrong answers trigger a 1-minute cooldown. If the quiz is inconvenient, the page can switch to a slider puzzle fallback (puzzle images are generated locally by the Worker from a random seed; the gap position exists only on the server and the page never sees the answer, and the result is sent back with a Telegram signature check, so scripts can't forge it; slider and quiz share the cooldown). If the verification page won't load on some networks, the prompt also has a "💬 直接在聊天里答题" (answer in chat) button that runs the same quiz entirely inside the Telegram chat with no external network needed — as long as you can chat with the bot, you can complete verification. After passing, held messages are forwarded automatically — nothing is lost. Verification is done once and never asked again.
 - **New-user ack**: the first time a user sends a message, the bot replies "Message received, please wait, the admin will reply soon." It disappears automatically after 5 seconds.
-- **Ban**: send `/ban` in a topic to ban that user, or ban by ID or @username; banned users' messages are never forwarded again.
-- **Blocked-word filter**: once blocked words are set, messages containing them are stopped before they reach the admin group.
-- **Auto-ban**: set "auto-ban after N blocked-word hits within M minutes" to stop spam and ad accounts.
-- **Spam mute**: set "mute after N messages within M minutes", with a customizable mute duration (omit it for a permanent mute). For people who spam without using blocked words; messages during a mute are silently dropped and the mute lifts automatically when it expires.
+- **Ban**: send `/ban` in a topic to ban that user, or ban by ID or @username; closing a topic equals `/ban` and reopening it equals `/unban`. Banned users' messages are never forwarded again. Every ban records the time, reason and original message; `/banned` pages through the list (20 per page) and `/banned <ID or @username>` shows the details.
+- **Blocked-word filter**: on by default. With filtering on, a message containing a blocked word permanently bans that user (an admin lifts it manually with `/unban`); with filtering off, nothing is checked. There is no separate auto-ban switch or window/count configuration.
+- **Silent ban**: with `/silent_ban_on`, a blocked-word ban sends no alerts at all (neither to the admin group nor to the banned user, and no topic is created for a new user); check ban records with `/banned`. `/silent_ban_off` restores the in-topic alert. Off by default.
+- **Spam mute**: off by default. Set "mute after N messages within M minutes" (default rule: 5 messages within 1 minute, 10-minute mute), with a customizable mute duration (omit it for a permanent mute). For people who spam without using blocked words; messages during a mute are silently dropped and the mute lifts automatically when it expires.
 - **Tiered command menu**: regular users only see `/start` in the bot; the admin command menu is only visible to admins of the admin group. Admin commands sent in private chat are intercepted and never forwarded as messages. A user sending `/help` is silently dropped.
 - **Menu auto-sync**: after a deploy that changes the command menu, the Worker re-registers the menu automatically on its next cold start — no need to run `/setmenu` manually.
-- **Stats**: `/stats` shows a plain-text "Stats & Settings" view with six items — registered users, banned users, blocked-word count, keyword filter, auto-ban, spam mute. Auto-ban and spam mute show their rule when enabled; disabled items just show "off".
+- **Stats**: `/stats` shows a plain-text "Stats & Settings" view with six items — registered users, banned users, blocked-word count, keyword filter, silent ban, spam mute. Spam mute shows its rule when enabled; disabled items just show "off".
 
 ## Architecture
 
@@ -95,7 +95,7 @@ The menu also re-registers itself automatically the first time the Worker runs a
 ### 7. Verify it works
 
 1. Open `https://<your-worker-url>/` — you should see `Telegram two-way bot is running`.
-2. Use another account (or ask a friend) to send the bot a private message: they will first get the human verification (tap the button, drag the slider puzzle). After passing, the admin group gains a topic named after them, containing their info card and the message. Verification is only done once; after that they just chat.
+2. Use another account (or ask a friend) to send the bot a private message: they will first get the human verification (tap the quiz button and answer one arithmetic question). After passing, the admin group gains a topic named after them, containing their info card and the message. Verification is only done once; after that they just chat.
 3. Reply in the topic — they should receive it.
 
 ## Commands
@@ -111,24 +111,22 @@ The menu also re-registers itself automatically the first time the Worker runs a
 | Command | Description |
 | --- | --- |
 | `/help` | List admin commands |
-| `/stats` | Plain-text "Stats & Settings": registered users, banned users, blocked-word count, keyword filter, auto-ban, spam mute; auto-ban and spam mute show their rule when enabled, disabled items just show "off" |
+| `/stats` | Plain-text "Stats & Settings": registered users, banned users, blocked-word count, keyword filter, silent ban, spam mute; spam mute shows its rule when enabled, disabled items just show "off" |
 | `/ping` | Check the bot is running |
 | `/ban` | Ban a user: send it in a topic to ban that topic's user; in the main group, include an ID or @username, e.g. `/ban 123456789` |
 | `/unban` | Unban a user (same usage as `/ban`) |
-| `/banned` | View the ban list |
+| `/banned` | Ban list (20 per page, with paging buttons); `/banned <ID or @username>` shows ban time, reason and original message |
 | `/addword <word>` | Add a blocked word |
 | `/delword <word>` | Remove a blocked word |
 | `/words` | View blocked words |
-| `/filter_on` / `/filter_off` | Enable / disable keyword filtering |
-| `/autoban_set <window> <count>` | Set the auto-ban rule, e.g. `/autoban_set 10m 3` = auto-ban after 3 blocked-word hits within 10 minutes |
-| `/autoban_on` / `/autoban_off` | Enable / disable auto-ban |
-| `/autoban_reset` | Clear a user's hit record, e.g. `/autoban_reset 123456789` or `/autoban_reset @username` |
+| `/filter_on` / `/filter_off` | Enable / disable keyword filtering (on = a blocked-word hit permanently bans; off = nothing is checked) |
+| `/silent_ban_on` / `/silent_ban_off` | Enable / disable silent ban (on = blocked-word bans send no alert and create no topic) |
 | `/spam_set <window> <count> [mute duration]` | Set the spam-mute rule, e.g. `/spam_set 1m 5 10m` = mute for 10 minutes after 5 messages within 1 minute; omit the duration for a permanent mute |
 | `/spam_on` / `/spam_off` | Enable / disable spam mute |
 | `/spam_reset` | Clear a user's spam count and lift their mute, e.g. `/spam_reset 123456789` |
 | `/setmenu` | Refresh the command menu |
 
-`/autoban` and `/spam` are merged into `/stats`: sending them only replies with a hint to use `/stats`; they are no longer standalone view commands and are not in the menu.
+Sending a nonexistent command in the admin group only gets the reply "没这个指令，点左下角菜单或发 /help 查看全部指令。" ("No such command — tap the menu at bottom left or send /help to see all commands."); it is never forwarded to a user. Time units s, m, h, d are supported, e.g. `1m`, `10m`, `1h`.
 
 ## Environment variables
 
@@ -162,6 +160,12 @@ Beyond that, the code is complete: no features removed, no backdoors, open to re
 - **The `tg://user?id=` profile button** opens the user's profile in the official Telegram client; whether you can message them directly from there depends on their privacy settings (replying through the bot's topic is unaffected).
 
 ## Changelog
+
+### 2026-12-20: silent ban and ban details; auto-ban configuration removed
+
+- Removed the whole auto-ban command set (`/autoban_set`, `/autoban_reset`, `/autoban_on`, `/autoban_off`): with keyword filtering on, a blocked-word hit permanently bans; with it off, nothing is checked.
+- Added silent ban (`/silent_ban_on`, `/silent_ban_off`); every ban records time, reason and original message, and `/banned` pages the list or shows details by ID/username.
+- A nonexistent command in the admin group gets one uniform reply pointing to the menu and `/help`; regular users only have `/start`.
 
 ### 2026-12-10: topic rebuild loop (major bug)
 
