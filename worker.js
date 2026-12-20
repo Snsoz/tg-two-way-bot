@@ -50,16 +50,14 @@
  * 按钮（tg://user?id=<用户ID>），没有 @用户名的用户也能点开主页。
  *
  * 私聊真人验证：未验证用户（新老一视同仁）私聊时消息先扣下，机器人
- * 发带 Web App 按钮的提示，优先推荐答题验证：验证页先出一道三数
- * 加减题（a ± b ± c = ?，答案在 0–20 内，正确答案只存服务端），
- * 答对即通过；滑块拼图（图片由 Worker 本地按种子生成 PNG，缺口横
- * 坐标只存服务端）降为兜底，答题不方便时可在验证页切换使用。
+ * 发带两个并排按钮的提示：「🧩 滑动验证」打开小程序验证页，只做
+ * 滑块拼图（图片由 Worker 本地按种子生成 PNG，缺口横坐标只存
+ * 服务端）；「🧮 答题验证」直接在聊天里答一道三数加减题
+ * （a ± b ± c = ?，答案在 0–20 内，正确答案只存服务端），全程在
+ * Telegram 内、不依赖外部网络（验证页在部分网络打不开时的路）。
  * 通过后永久免验证，扣下的消息自动补转发。BotFather 无需开启
  * Mini App，内联 web_app 按钮直接打开 Worker 的 /verify 页面。
  * 答错 3 次与滑块共用 60 秒冷却（vcool:），题目 5 分钟过期。
- * 另有聊天答题入口：验证页在部分网络打不开，提示消息带
- * 「💬 直接在聊天里答题」按钮，全程在 Telegram 内答题，
- * 不依赖外部网络（防刷规则与页面答题一致）。
  */
 
 const TG_API = "https://api.telegram.org";
@@ -236,25 +234,18 @@ export default {
       return handleVerifyChallenge(request, env);
     }
 
-    if (url.pathname === "/verify/quiz" && request.method === "POST") {
+    if (url.pathname === "/verify/toquiz" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.BOT_DATA) {
         return Response.json({ ok: false, error: "config" }, { status: 500 });
       }
-      return handleVerifyQuiz(request, env);
-    }
-
-    if (url.pathname === "/verify/quiz/submit" && request.method === "POST") {
-      if (!env.BOT_TOKEN || !env.BOT_DATA) {
-        return Response.json({ ok: false, error: "config" }, { status: 500 });
-      }
-      return handleVerifyQuizSubmit(request, env);
+      return handleVerifyToQuiz(request, env);
     }
 
     if (url.pathname === "/verify/submit" && request.method === "POST") {
       if (!env.BOT_TOKEN || !env.BOT_DATA) {
         return Response.json({ ok: false, error: "config" }, { status: 500 });
       }
-      return handleVerifySubmit(request, env);
+      return handleVerifySubmit(request, env, ctx);
     }
 
     if (request.method !== "POST") {
@@ -308,7 +299,7 @@ export default {
       }
 
       if (update.callback_query) {
-        await handleCallbackQuery(update.callback_query, env);
+        await handleCallbackQuery(update.callback_query, env, ctx);
       }
       return new Response("OK", { status: 200 });
     } catch (error) {
@@ -411,9 +402,9 @@ async function getTopicForUser(userId, user, env) {
   const title = `${displayName(user)} · ${userId}`.slice(0, 120);
   const info = [
     "📩 新用户会话",
-    `用户 ID：${userId}`,
     `昵称：${displayName(user)}`,
     `用户名：${usernameText(user)}`,
+    `用户 ID：${userId}`,
     "",
     "直接在本话题内回复，即可发送给用户。",
     "管理命令也可在本话题或 General 中使用。"
@@ -486,9 +477,9 @@ async function sendTopicInfoCard(userId, info, env, threadId) {
 async function updateTopicProfile(userId, profile, threadId, env) {
   const text = [
     "🔄 用户资料更新",
-    `用户 ID：${userId}`,
     `昵称：${profile.display}`,
-    `用户名：${profile.username ? "@" + profile.username : "未设置"}`
+    `用户名：${profile.username ? "@" + profile.username : "未设置"}`,
+    `用户 ID：${userId}`
   ].join("\n");
 
   await tg("sendMessage", {
@@ -999,7 +990,6 @@ const VERIFY_PAGE_HTML = `<!DOCTYPE html>
   }
   h1 { font-size: 20px; margin: 6px 0 4px; }
   .sub { margin: 0 0 16px; font-size: 14px; opacity: .72; }
-  #sliderBox { display: none; }
   #stage {
     position: relative; width: 320px; max-width: 100%; aspect-ratio: 2 / 1;
     margin: 0 auto; border-radius: 12px; overflow: hidden;
@@ -1038,33 +1028,18 @@ const VERIFY_PAGE_HTML = `<!DOCTYPE html>
     color: var(--tg-theme-link-color, #2481cc); padding: 8px 12px;
   }
   .linkbtn:disabled { opacity: .4; cursor: default; }
-  #toQuiz { margin-top: 2px; font-weight: 600; }
-  #quizBox { display: none; width: 320px; max-width: 100%; margin: 0 auto; }
-  #quizQ { font-size: 17px; font-weight: 600; margin: 10px 0 14px; }
-  .quizOpt {
-    display: block; width: 100%; margin: 8px 0; padding: 13px 10px;
-    font-size: 16px; border-radius: 12px; cursor: pointer;
-    border: 1px solid var(--tg-theme-hint-color, #cccccc);
-    background: var(--tg-theme-secondary-bg-color, #f0f0f2);
-    color: var(--tg-theme-text-color, #222222);
-  }
-  .quizOpt:active { background: var(--tg-theme-button-color, #2481cc); color: #fff; }
 </style>
 </head>
 <body>
   <h1>🧩 真人验证</h1>
-  <p class="sub" id="subtitle">先答一道算术题，答对即可通过验证</p>
+  <p class="sub">拖动滑块，把拼图块对准图中的缺口</p>
   <div id="sliderBox">
     <div id="stage"><img id="bg" alt=""><img id="piece" alt=""></div>
     <div id="track"><div id="trackHint">拖动滑块完成拼图</div><div id="handle">⇆</div></div>
   </div>
-  <div id="quizBox">
-    <p id="quizQ"></p>
-    <div id="quizOpts"></div>
-  </div>
   <p id="status">加载中…</p>
-  <button id="refresh" class="linkbtn" type="button">换一题</button>
-  <button id="toQuiz" class="linkbtn" type="button">答题不方便？改用滑块验证</button>
+  <button id="refresh" class="linkbtn" type="button">换一张</button>
+  <button id="toQuiz" class="linkbtn" type="button">遇到问题？改用答题验证</button>
 <script>
 (function () {
   var tg = window.Telegram && window.Telegram.WebApp;
@@ -1077,13 +1052,7 @@ const VERIFY_PAGE_HTML = `<!DOCTYPE html>
   var status = document.getElementById("status");
   var refreshBtn = document.getElementById("refresh");
   var toQuizBtn = document.getElementById("toQuiz");
-  var sliderBox = document.getElementById("sliderBox");
-  var quizBox = document.getElementById("quizBox");
-  var quizQ = document.getElementById("quizQ");
-  var quizOpts = document.getElementById("quizOpts");
-  var subtitle = document.getElementById("subtitle");
   var S = null; // { nonce, w, h, piece, py }
-  var mode = "quiz"; // "quiz" | "slider"：当前显示的验证方式（答题优先）
   var dragT = 0, dragging = false, busy = false;
 
   function setStatus(text, cls) {
@@ -1147,93 +1116,12 @@ const VERIFY_PAGE_HTML = `<!DOCTYPE html>
         return;
       }
       if (data && data.error === "expired") {
-        setStatus("题目已过期，已为你换一题。", "err");
+        setStatus("拼图已过期，已为你换一张。", "err");
         loadChallenge();
         return;
       }
       setStatus("位置不对，再试一次。", "err");
       dragT = 0; layout();
-    }).catch(function () {
-      busy = false;
-      setStatus("网络错误，请重试。", "err");
-    });
-  }
-  function renderQuiz(data) {
-    quizQ.textContent = data.q;
-    quizOpts.innerHTML = "";
-    data.options.forEach(function (opt, idx) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "quizOpt";
-      b.textContent = opt;
-      b.addEventListener("click", function () { submitQuiz(idx); });
-      quizOpts.appendChild(b);
-    });
-  }
-  function loadQuiz() {
-    if (busy) return;
-    busy = true; refreshBtn.disabled = true;
-    fetch("/verify/quiz", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ initData: initData })
-    }).then(function (r) { return r.json(); }).then(function (data) {
-      busy = false; refreshBtn.disabled = false;
-      if (!data || !data.ok) {
-        if (data && data.error === "cooldown") setStatus("错误次数过多，请 1 分钟后再试。", "err");
-        else if (data && data.error === "banned") setStatus("你目前无法使用此机器人。", "err");
-        else setStatus("加载失败，请重试。", "err");
-        return;
-      }
-      mode = "quiz";
-      sliderBox.style.display = "none";
-      quizBox.style.display = "block";
-      renderQuiz(data);
-      setStatus("点一个答案。");
-    }).catch(function () {
-      busy = false; refreshBtn.disabled = false;
-      setStatus("网络错误，请重试。", "err");
-    });
-  }
-  function showSlider() {
-    if (busy) return;
-    mode = "slider";
-    quizBox.style.display = "none";
-    toQuizBtn.style.display = "none";
-    sliderBox.style.display = "block";
-    subtitle.textContent = "拖动滑块，把拼图块对准图中的缺口";
-    loadChallenge();
-  }
-  function submitQuiz(idx) {
-    if (busy) return;
-    busy = true;
-    fetch("/verify/quiz/submit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ initData: initData, choice: idx })
-    }).then(function (r) { return r.json(); }).then(function (data) {
-      busy = false;
-      if (data && data.ok) {
-        setStatus("✅ 验证通过！正在返回聊天…", "ok");
-        if (tg) { try { tg.close(); } catch (e) {} }
-        return;
-      }
-      if (data && data.error === "locked") {
-        setStatus("答错次数过多，请 1 分钟后再试。", "err");
-        quizOpts.innerHTML = "";
-        return;
-      }
-      if (data && data.error === "expired") {
-        setStatus("题目已过期，已为你换一题。", "err");
-        loadQuiz();
-        return;
-      }
-      if (data && data.q) {
-        renderQuiz(data);
-        setStatus("答错了，换一题再试。", "err");
-        return;
-      }
-      setStatus("出错了，请重试。", "err");
     }).catch(function () {
       busy = false;
       setStatus("网络错误，请重试。", "err");
@@ -1271,33 +1159,56 @@ const VERIFY_PAGE_HTML = `<!DOCTYPE html>
   window.addEventListener("resize", layout);
   refreshBtn.addEventListener("click", function () {
     if (busy) return;
-    if (mode === "quiz") loadQuiz(); else loadChallenge();
+    loadChallenge();
   });
-  toQuizBtn.addEventListener("click", showSlider);
+  toQuizBtn.addEventListener("click", function () {
+    if (busy) return;
+    busy = true; toQuizBtn.disabled = true;
+    setStatus("正在发送答题验证到聊天…");
+    fetch("/verify/toquiz", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ initData: initData })
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      busy = false; toQuizBtn.disabled = false;
+      if (data && data.ok) {
+        setStatus("✅ 已发送到聊天，返回聊天答题即可。", "ok");
+        if (tg) { try { tg.close(); } catch (e) {} }
+        return;
+      }
+      if (data && data.error === "cooldown") setStatus("错误次数过多，请 1 分钟后再试。", "err");
+      else if (data && data.error === "banned") setStatus("你目前无法使用此机器人。", "err");
+      else setStatus("发送失败，请重试。", "err");
+    }).catch(function () {
+      busy = false; toQuizBtn.disabled = false;
+      setStatus("网络错误，请重试。", "err");
+    });
+  });
 
   if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
   if (!initData) {
     setStatus("请从 Telegram 里打开本页完成验证。", "err");
     refreshBtn.disabled = true;
+    toQuizBtn.disabled = true;
     return;
   }
-  loadQuiz();
+  loadChallenge();
 })();
 </script>
 </body>
 </html>
 `;
 
-// ================= 私聊真人验证（答题优先，滑块兜底） =================
+// ================= 私聊真人验证（滑动验证 / 答题验证） =================
 // 流程：未验证用户（含老用户）私聊发消息 → 消息先扣在 KV（vhold:），
-// 机器人回一条带 Web App 按钮的验证提示；用户点开小程序先答一道三数
-// 加减题（答案 0–20，正确答案只存服务端 vquiz:，页面拿不到答案），
-// 答对即通过；答题不方便可切换滑块拼图（/verify/submit 核对，拼图
-// 缺口坐标只存服务端）。通过后写入 verified:（永久免验证），并把
+// 机器人回一条带两个并排按钮的验证提示：「🧩 滑动验证」打开小程序
+// 验证页，只做滑块拼图（/verify/submit 核对，拼图缺口坐标只存
+// 服务端）；「🧮 答题验证」直接在聊天里答三数加减题（答案 0–20，
+// 正确答案只存服务端 vquiz:）。通过后写入 verified:（永久免验证），并把
 // 扣下的消息按原顺序走正常流程补转发。
 // BotFather 无需任何设置：内联按钮的 web_app 直接打开 Worker 的
 // /verify 页面。答错 3 次与滑块共用 60 秒冷却（vcool:）；题目 5 分钟过期。
-// KV 键：verified:<userId> / vhold:<userId> / vprompt:<userId> /
+// KV 键：verified:<userId> / vhold:<userId> / vprompt:<userId> / vprompt_msgs:<userId> / vquiz_msgs:<userId> /
 //       vchal:<nonce> / vchal_user:<userId> / vquiz:<userId> / vcool:<userId>
 
 let selfOrigin = "";
@@ -1321,6 +1232,40 @@ async function holdMessage(message, env) {
   }
 }
 
+// 删除之前发出的验证消息（带滑动/答题按钮的提示、聊天答题题目），
+// 避免用户验证通过后还留着旧按钮/旧题目重复点。消息 ID 分别存在
+// vprompt_msgs:（提示）与 vquiz_msgs:（答题题目）。
+async function deleteVerifyMessages(userId, env, keys, beforeTs = Infinity) {
+  for (const key of keys) {
+    let list = [];
+    try {
+      list = JSON.parse((await env.BOT_DATA.get(`${key}:${userId}`)) || "[]");
+    } catch {
+      list = [];
+    }
+    if (!Array.isArray(list)) list = [];
+    // 只删 beforeTs 之前发出的；之后新发的（如下一轮验证）保留。
+    const targets = list.filter(item => item && item.chat_id && item.message_id &&
+      (typeof item.ts !== "number" || item.ts <= beforeTs));
+    const remaining = list.filter(item => !targets.includes(item));
+    if (remaining.length === 0) {
+      await env.BOT_DATA.delete(`${key}:${userId}`);
+    } else if (targets.length > 0) {
+      await env.BOT_DATA.put(`${key}:${userId}`, JSON.stringify(remaining),
+        { expirationTtl: 7 * 24 * 3600 });
+    }
+    for (const item of targets) {
+      try {
+        await tg("deleteMessage", { chat_id: item.chat_id, message_id: item.message_id }, env);
+      } catch {}
+    }
+  }
+}
+
+async function deleteVerifyPrompts(userId, env, beforeTs = Infinity) {
+  await deleteVerifyMessages(userId, env, ["vprompt_msgs", "vquiz_msgs"], beforeTs);
+}
+
 async function sendVerifyPrompt(message, env, force = false) {
   const userId = String(message.from.id);
   const now = Date.now();
@@ -1330,23 +1275,31 @@ async function sendVerifyPrompt(message, env, force = false) {
   }
   await env.BOT_DATA.put(`vprompt:${userId}`, String(now), { expirationTtl: 3600 });
   const keyboard = {
-    inline_keyboard: [
+    inline_keyboard: [[
       ...(selfOrigin
-        ? [[{ text: "🧮 答题验证（推荐）", web_app: { url: `${selfOrigin}/verify` } }]]
+        ? [{ text: "🧩 滑动验证", web_app: { url: `${selfOrigin}/verify` } }]
         : []),
-      [{ text: "💬 直接在聊天里答题", callback_data: "vnet" }]
-    ]
+      { text: "🧮 答题验证", callback_data: "vnet" }
+    ]]
   };
-  await tg("sendMessage", {
+  // 发新提示前先删掉旧提示，聊天里只留最新一条验证消息。
+  await deleteVerifyPrompts(userId, env);
+  const sent = await tg("sendMessage", {
     chat_id: message.chat.id,
     text: [
-      "👋 第一次联系需要先完成一次真人验证（防止广告机器人骚扰）。",
-      "点下方第一个按钮，答一道算术题即可通过——只需这一次，之后直接聊天。",
-      "如果验证页打不开（网络原因），点第二个按钮，直接在聊天里答题也可以。",
+      "👋 第一次联系需要先完成一次真人验证。",
+      "",
+      "点击下方按钮，滑动验证或答题即可通过验证——只需这一次，之后直接聊天。",
+      "",
       "验证完成后，你刚才发送的消息会自动转给管理员。"
     ].join("\n"),
     reply_markup: keyboard
   }, env);
+  if (sent && sent.message_id) {
+    await env.BOT_DATA.put(`vprompt_msgs:${userId}`,
+      JSON.stringify([{ chat_id: message.chat.id, message_id: sent.message_id, ts: Date.now() }]),
+      { expirationTtl: 7 * 24 * 3600 });
+  }
 }
 
 async function replayHeldMessages(userId, env) {
@@ -1595,12 +1548,12 @@ async function encodePNG(width, height, rgba) {
 
 // ---------- 验证接口 ----------
 
-// ---------- 答题验证（三数加减，优先推荐） ----------
+// ---------- 答题验证（三数加减，聊天内答题） ----------
 // 题目由服务端随机生成：a ± b ± c = ?（a 取 2–12，b、c 取 1–9，两个
 // 运算符随机、加法略多；中间结果与最终答案都必须 >= 0，最终答案
 // <= 20，不满足就重新生成）。正确答案只存服务端 vquiz:；4 个选项是
-// 答案加 3 个相近的干扰数（0–30 内、互不重复、顺序打乱）。页面答题
-// 与聊天答题共用本生成器；答错换新题，答错 3 次与滑块共用 60 秒
+// 答案加 3 个相近的干扰数（0–30 内、互不重复、顺序打乱）。答错换
+// 新题，答错 3 次与滑块共用 60 秒
 // 冷却（vcool:）；题目 5 分钟过期。
 function makeQuizQuestion() {
   let a, b, c, op1, op2, mid, ans;
@@ -1644,63 +1597,36 @@ async function sliderFailTotal(userId, env) {
   return Number((await env.BOT_DATA.get(`vfail:${userId}`)) || 0);
 }
 
-async function handleVerifyQuiz(request, env) {
-  const body = await request.json().catch(() => null);
-  const user = body?.initData ? await validateInitData(body.initData, env.BOT_TOKEN) : null;
-  if (!user) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-  const userId = String(user.id);
-  if (await isBanned(userId, env)) {
-    return Response.json({ ok: false, error: "banned" }, { status: 403 });
+// 验证通过的统一收尾（滑块与答题共用）：删验证提示消息、打标、
+// 清失败计数、发确认、补转发扣下的消息；封禁用户只清扣留并提示。
+// 已验证过再走进来（旧按钮重复点）只删提示，不重复发通过通知。
+async function completeVerification(userId, env, ctx, extraMsgs = []) {
+  const passTs = Date.now();
+  // 已知 ID 的验证消息（如刚答对的那道题）直接删，不依赖 KV 记录。
+  for (const item of extraMsgs) {
+    if (!item || !item.chat_id || !item.message_id) continue;
+    try {
+      await tg("deleteMessage", { chat_id: item.chat_id, message_id: item.message_id }, env);
+    } catch {}
   }
-  const cooldownUntil = Number((await env.BOT_DATA.get(`vcool:${userId}`)) || 0);
-  if (Date.now() < cooldownUntil) {
-    return Response.json({ ok: false, error: "cooldown" }, { status: 429 });
+  await deleteVerifyPrompts(userId, env, passTs);
+  // KV 是最终一致的：刚写入的题目/提示记录可能还没同步到本次读取，
+  // 当场删不到。后台延迟重试几轮，只删通过时刻之前发出的验证消息，
+  // 不会误删下一轮验证的新消息。
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil((async () => {
+      for (const delay of [3000, 10000, 30000]) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        try {
+          if (await isVerified(userId, env)) {
+            await deleteVerifyPrompts(userId, env, passTs);
+          }
+        } catch {}
+      }
+    })());
   }
-  const question = makeQuizQuestion();
-  // 保留已有题目的累计答错数：刷新或重开页面不能把防刷计数清零
-  // （与聊天答题 sendChatQuiz 的处理一致）。
-  let fails = 0;
-  try {
-    const existing = JSON.parse((await env.BOT_DATA.get(`vquiz:${userId}`)) || "null");
-    if (existing && typeof existing.fails === "number") fails = existing.fails;
-  } catch {}
-  const record = { correct: question.correct, fails, exp: Date.now() + 5 * 60 * 1000 };
-  await env.BOT_DATA.put(`vquiz:${userId}`, JSON.stringify(record), { expirationTtl: 360 });
-  return Response.json({ ok: true, q: question.q, options: question.options });
-}
-
-async function handleVerifyQuizSubmit(request, env) {
-  const body = await request.json().catch(() => null);
-  const user = body?.initData ? await validateInitData(body.initData, env.BOT_TOKEN) : null;
-  if (!user) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-  const userId = String(user.id);
-  const raw = await env.BOT_DATA.get(`vquiz:${userId}`);
-  if (!raw) return Response.json({ ok: false, error: "expired" });
-  const record = JSON.parse(raw);
-  if (Date.now() > record.exp) {
-    await env.BOT_DATA.delete(`vquiz:${userId}`);
-    return Response.json({ ok: false, error: "expired" });
-  }
-  if (Number(body?.choice) === record.correct) {
-    await env.BOT_DATA.delete(`vquiz:${userId}`);
-    await completeVerification(userId, env);
-    return Response.json({ ok: true });
-  }
-  record.fails += 1;
-  if (record.fails >= 3) {
-    await env.BOT_DATA.delete(`vquiz:${userId}`);
-    await env.BOT_DATA.put(`vcool:${userId}`, String(Date.now() + 60 * 1000), { expirationTtl: 120 });
-    return Response.json({ ok: false, error: "locked" });
-  }
-  const question = makeQuizQuestion();
-  const next = { correct: question.correct, fails: record.fails, exp: record.exp };
-  await env.BOT_DATA.put(`vquiz:${userId}`, JSON.stringify(next), { expirationTtl: 360 });
-  return Response.json({ ok: false, error: "wrong", q: question.q, options: question.options });
-}
-
-// 验证通过的统一收尾（滑块与答题共用）：打标、清失败计数、发确认、
-// 补转发扣下的消息；封禁用户只清扣留并提示。
-async function completeVerification(userId, env) {
+  await env.BOT_DATA.delete(`vprompt:${userId}`);
+  if (await isVerified(userId, env)) return;
   await env.BOT_DATA.put(`verified:${userId}`, "1");
   await env.BOT_DATA.delete(`vfail:${userId}`);
   if (await isBanned(userId, env)) {
@@ -1729,9 +1655,9 @@ async function completeVerification(userId, env) {
 
 // ---------- 聊天答题验证（验证页打不开时的全网通入口） ----------
 // 验证页托管在 workers.dev，部分网络打不开。提示消息上的
-// 「💬 直接在聊天里答题」按钮走 callback，全程在 Telegram
-// 内出题点选，不依赖任何外部网络。与页面答题共用题目生成器、
-// vquiz: 状态和 completeVerification 收尾，防刷规则一致。
+// 「🧮 答题验证」按钮走 callback，全程在 Telegram 内出题点选，
+// 不依赖任何外部网络。题目生成器、vquiz: 状态和
+// completeVerification 收尾与滑动验证共用防刷规则。
 async function sendChatQuiz(userId, chatId, env) {
   let fails = 0;
   try {
@@ -1741,16 +1667,42 @@ async function sendChatQuiz(userId, chatId, env) {
   const question = makeQuizQuestion();
   const record = { correct: question.correct, fails, exp: Date.now() + 5 * 60 * 1000 };
   await env.BOT_DATA.put(`vquiz:${userId}`, JSON.stringify(record), { expirationTtl: 360 });
-  await tg("sendMessage", {
+  // 发新题前先删旧题，聊天里只留一道题；新题 ID 记录下来，
+  // 验证通过时与提示消息一起删除。
+  await deleteVerifyMessages(userId, env, ["vquiz_msgs"]);
+  const sent = await tg("sendMessage", {
     chat_id: chatId,
     text: `答题验证（答对即可通过）：\n\n${question.q}`,
     reply_markup: {
       inline_keyboard: question.options.map((opt, i) => [{ text: opt, callback_data: `vq:${i}` }])
     }
   }, env);
+  if (sent && sent.message_id) {
+    await env.BOT_DATA.put(`vquiz_msgs:${userId}`,
+      JSON.stringify([{ chat_id: chatId, message_id: sent.message_id, ts: Date.now() }]),
+      { expirationTtl: 7 * 24 * 3600 });
+  }
 }
 
-async function handleCallbackQuery(query, env) {
+// 滑动验证页「遇到问题？改用答题验证」：把答题题目发到聊天里。
+async function handleVerifyToQuiz(request, env) {
+  const body = await request.json().catch(() => null);
+  const user = body?.initData ? await validateInitData(body.initData, env.BOT_TOKEN) : null;
+  if (!user) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
+  const userId = String(user.id);
+  if (await isVerified(userId, env)) return Response.json({ ok: true, already: true });
+  if (await isBanned(userId, env)) {
+    return Response.json({ ok: false, error: "banned" }, { status: 403 });
+  }
+  const cooldownUntil = Number((await env.BOT_DATA.get(`vcool:${userId}`)) || 0);
+  if (Date.now() < cooldownUntil) {
+    return Response.json({ ok: false, error: "cooldown" }, { status: 429 });
+  }
+  await sendChatQuiz(userId, Number(userId), env);
+  return Response.json({ ok: true });
+}
+
+async function handleCallbackQuery(query, env, ctx) {
   const userId = String(query.from?.id || "");
   const chat = query.message?.chat;
   const messageId = query.message?.message_id;
@@ -1792,6 +1744,13 @@ async function handleCallbackQuery(query, env) {
   }
   if (await isVerified(userId, env)) {
     await answer("你已经验证过了，可以直接发消息。");
+    // 残留的验证消息（提示/旧题目）顺手删掉，不留重复验证入口。
+    if ((data === "vnet" || data.startsWith("vq:")) && messageId) {
+      try {
+        await tg("deleteMessage", { chat_id: chat.id, message_id: messageId }, env);
+      } catch {}
+      await deleteVerifyPrompts(userId, env);
+    }
     return;
   }
   if (await isBanned(userId, env)) {
@@ -1824,16 +1783,8 @@ async function handleCallbackQuery(query, env) {
     if (choice === record.correct) {
       await env.BOT_DATA.delete(`vquiz:${userId}`);
       await answer("✅ 答对了！");
-      if (messageId) {
-        try {
-          await tg("editMessageText", {
-            chat_id: chat.id,
-            message_id: messageId,
-            text: "✅ 答题验证通过！"
-          }, env);
-        } catch {}
-      }
-      await completeVerification(userId, env);
+      await completeVerification(userId, env, ctx,
+        messageId ? [{ chat_id: chat.id, message_id: messageId }] : []);
       return;
     }
     record.fails += 1;
@@ -1927,7 +1878,7 @@ async function handleVerifyImg(url, env) {
   });
 }
 
-async function handleVerifySubmit(request, env) {
+async function handleVerifySubmit(request, env, ctx) {
   const body = await request.json().catch(() => null);
   const user = body?.initData ? await validateInitData(body.initData, env.BOT_TOKEN) : null;
   if (!user) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
@@ -1957,7 +1908,7 @@ async function handleVerifySubmit(request, env) {
   }
   await env.BOT_DATA.delete(`vchal:${nonce}`);
   await env.BOT_DATA.delete(`vchal_user:${userId}`);
-  await completeVerification(userId, env);
+  await completeVerification(userId, env, ctx);
   return Response.json({ ok: true });
 }
 
