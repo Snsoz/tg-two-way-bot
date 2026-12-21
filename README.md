@@ -45,7 +45,7 @@
 你需要：
 
 - 一个 Telegram 账号。
-- 一个 Cloudflare 账号（免费版就够）。
+- 一个 Cloudflare 账号（免费版就够）注册链接：https://dash.cloudflare.com/ 。
 - 一个开启了话题（Topics）的 Telegram 群，当管理群用（下面第 3 步建）。
 
 ### 2. 创建 Telegram 机器人
