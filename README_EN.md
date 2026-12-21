@@ -58,7 +58,7 @@ You need:
 
 1. Create a new Telegram group (just yourself as a member is fine).
 2. In the group settings, enable **Topics** — the group becomes a forum.
-3. Add the bot to the group and make it an **admin** (it needs permission to send messages, manage topics, and ban users; it never pins messages, so no pin permission is needed).
+3. Add the bot to the group and make it an **admin** with only the "Manage topics" right enabled (creating topics requires it, and admin status lets the bot receive all messages in topics, unrestricted by privacy mode. Pin, ban users, delete messages and other rights are not needed — the bot never pins messages, and banning only records the user on its own list without kicking them).
 4. Send any message in the group.
 5. Open [@userinfobot](https://t.me/userinfobot), tap the menu, choose My Forum, then select the admin group to get its ID.
 
