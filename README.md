@@ -2,7 +2,7 @@
 
 # TG Two-Way Bot — Telegram 双向客服机器人
 
-作者：TG https://t.me/ziixiix
+作者：TG [@ziixiix](https://t.me/ziixiix)
 
 一个跑在 Cloudflare Workers 上的双向联系机器人。用户私聊机器人发消息，消息会自动转发到你的管理群里、按用户一人一个话题分开；你在话题里直接回复，用户那边就收到机器人的回信，就像在和真人客服聊天。适合做客服、投稿、联系站长这类「让别人能找到你、又不用暴露私人账号」的场景。
 
@@ -183,4 +183,4 @@ https://api.telegram.org/bot你的BOT_TOKEN/setWebhook?url=你的WORKER_URL&secr
 
 MIT License，详见 [LICENSE](LICENSE)。
 
-作者：TG https://t.me/ziixiix
+作者：TG [@ziixiix](https://t.me/ziixiix)
