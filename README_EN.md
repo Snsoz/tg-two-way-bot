@@ -93,6 +93,22 @@ The manual paste above is fine for a quick try; for one-click updates later, dep
 
 When this repository updates later, open your Fork on GitHub and click **Sync fork** — Cloudflare pulls the new code and redeploys automatically, leaving your secrets and bindings untouched. If syncing reports a `wrangler.toml` conflict, keep the version with your own values.
 
+### 4.6 Option three: AI deployment (send the prompt to an AI and let it walk you through)
+
+If you'd rather not follow the tutorial yourself, copy the whole prompt below and send it to an AI assistant that can operate a browser or terminal (e.g. Muse, ChatGPT, Claude). It will deploy the bot with you step by step following this repo's README:
+
+```text
+Please help me deploy this Telegram two-way support bot: https://github.com/ziixiix/tg-two-way-bot
+Read the repo's README_EN.md first, then start. Requirements:
+1. Prefer the Fork deployment with one-click sync updates (Option two): fork the repo, replace the placeholders in wrangler.toml, and connect the repo in Cloudflare for automatic builds, so I can update later with Sync fork.
+2. Go step by step; at each step tell me what you're doing and what you need from me. List upfront what I need to prepare: a Telegram bot token (from @BotFather), an admin group with Topics enabled and its ID, and a Cloudflare account.
+3. Secrets (BOT_TOKEN, WEBHOOK_SECRET, CAS_API_KEY) go only into Cloudflare dashboard Secrets — never into any file or Git commit. Where I can paste them into the dashboard myself, let me do it and just tell me where.
+4. After deploying, set the webhook and register the command menu for me, then verify the Worker URL shows "Telegram two-way bot is running" and have me test topic forwarding by messaging the bot from another account.
+5. If something errors midway, troubleshoot it yourself first; only if you can't fix it, show me the exact error and your assessment.
+```
+
+Note: the bot token is full control of the bot — never post it in public chats or random websites. Even with AI deployment, prefer entering secrets into the Cloudflare dashboard yourself (the prompt already asks for that).
+
 ### 5. Set the webhook
 
 Let Telegram push messages to the Worker. Replace the three values in the URL below with your own and open it once in a terminal or browser:

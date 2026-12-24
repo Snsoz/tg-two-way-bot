@@ -92,6 +92,22 @@
 
 以后本仓库更新时，在 GitHub 打开你 Fork 的仓库点 **Sync fork**，Cloudflare 会自动拉取新代码重新部署，密钥和绑定都不受影响。如果同步时提示 `wrangler.toml` 冲突，保留你自己填的那份值即可。
 
+### 4.6 方式三：AI 部署（把提示词发给 AI，让它带你部署）
+
+不想自己看教程的话，把下面这段提示词整段复制，发给能操作浏览器或终端的 AI 助手（比如 Muse、ChatGPT、Claude），它会照着本仓库的说明一步步带你部署完：
+
+```text
+请帮我部署这个 Telegram 双向客服机器人：https://github.com/ziixiix/tg-two-way-bot
+先通读仓库的 README.md，再开始动手。要求：
+1. 优先用 Fork 一键同步部署（方式二）：Fork 仓库、改 wrangler.toml 里的占位值、Cloudflare 连接 Git 仓库自动构建，以后我点 Sync fork 就能更新。
+2. 一步一步来，每步告诉我你在做什么、需要我提供什么。需要我准备的东西提前列清单：Telegram 机器人 token（@BotFather 创建）、开启话题的管理群 ID、Cloudflare 账号。
+3. 密钥（BOT_TOKEN、WEBHOOK_SECRET、CAS_API_KEY）只填进 Cloudflare 后台的 Secret，不要写进任何文件、不要提交到 Git；能让我自己在后台粘贴的，就让我自己填，你只告诉我填在哪。
+4. 部署完帮我设置 webhook、注册命令菜单，最后打开 Worker 地址验证显示 "Telegram two-way bot is running"，并让我用另一个账号给机器人发条消息实测话题转发。
+5. 中途报错先自己排查，解决不了再把报错原文和你的判断告诉我。
+```
+
+注意：机器人 token 等于机器人的全部权限，不要把 token 发到公开群聊或陌生网站；让 AI 部署时也优先自己在 Cloudflare 后台填密钥（提示词里已经这样要求了）。
+
 ### 5. 设置 webhook
 
 让 Telegram 把消息推给 Worker。把下面命令里的三处换成你自己的值，在终端或者浏览器里打开执行一次：
