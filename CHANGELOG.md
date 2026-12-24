@@ -1,12 +1,14 @@
-# 更新日志 / Changelog
+# 更新日志
 
-作者：TG [@ziixiix](https://t.me/ziixiix)
+作者： [TG @ziixiix](https://t.me/ziixiix)
 
-## 2026-12-24：反广告平台拦截、屏蔽词预设组、表情回应同步
+## v1.2.0
 
 - 接入三个反广告平台（LOLS、神膠 GKY、Combot CAS 可选密钥），`/antispam` 面板切换四档拦截强度；被标记静默封禁并给一次滑动验证申诉机会，管理群按钮审核，通过加白名单。查询缓存与申诉记录存 D1（`BOT_DB`，可选绑定，不绑退回 KV），额度优化：只查新用户、结果长缓存、表情回应跳过去重写入。
 - 新部署自动配置默认屏蔽词（28 个）并通知一次；面板可按组勾选 7 组屏蔽词预设。
 - 表情回应双向同步；`/help` 与菜单新增 `/antispam - 反广告拦截强度🛡️`，`/stats` 新增广告拦截一行。
+- 三种部署方式按推荐顺序重排：方式一 Fork 一键同步部署（新增 `wrangler.toml`）→ 方式二手动粘贴部署 → 方式三 AI 部署（附可整段复制的提示词）。
+- 新增老用户升级方案：手动重新粘贴 / Fork 点 Sync fork / 手动转 Fork 连现有 Worker，数据不丢，菜单与 webhook 自动刷新。
 
 ## 2026-12-20：静默封禁与封禁详情，移除自动封禁配置
 
@@ -26,11 +28,13 @@
 
 # English
 
-## 2026-12-24: anti-spam platform checks, preset word groups, reaction sync
+## v1.2.0
 
 - Three anti-spam platforms (LOLS, GKY, Combot CAS with optional key) with a four-level `/antispam` strength panel; flagged users are silently banned with one slider-verified appeal reviewed by admin buttons, and approvals are whitelisted. Query cache and appeals live in D1 (`BOT_DB`, optional binding, KV fallback), with quota optimizations: new users only, long-lived cache, reactions skip the dedup write.
 - Fresh deployments seed a default blocked-word list (28 words) with a one-time notice; the panel toggles 7 preset word groups.
 - Two-way reaction sync; `/help` and the menu gain `/antispam`, and `/stats` gains an anti-spam line.
+- Three deployment options in recommended order: Option one Fork with one-click sync updates (new `wrangler.toml`) → Option two manual paste → Option three AI deployment (with a copy-paste prompt).
+- Added an upgrade guide for existing deployments: re-paste manually / Sync fork / switch from manual to Fork on the existing Worker, with data intact and menu/webhook auto-refresh.
 
 ## 2026-12-20: silent ban and ban details; auto-ban configuration removed
 
