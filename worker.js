@@ -55,7 +55,8 @@
  *
  * 用户主页链接：新用户会话卡片与资料更新卡片带「👤 查看用户主页」
  * 按钮（tg://user?id=<用户ID>），没有 @用户名的用户也能点开主页。
- * 新建话题资料卡发送后会清掉该话题的自动置顶；管理员可自行置顶。
+ * 新建话题资料卡发送后只取消该资料卡自身的置顶，不删除卡片消息；
+ * 话题内其他消息和置顶不受影响，管理员仍可自行置顶。
  * 机器人简介「关于」、开始前说明和 /start 回复可在管理群用
  * /setabout、/setdescription、/setwelcome 修改，配置保存在 BOT_DATA。
  *
@@ -522,8 +523,8 @@ async function getTopicForUser(userId, user, env) {
 // 话题资料卡：发送失败绝不能中断建话题/转发主流程（2026-11-30 实测：
 // 新用户验证通过后集中补转发时，发卡撞上临时故障会让整个话题永久
 // 缺卡，后续消息又都正常转发，管理员还以为功能坏了）。失败重试一次，
-// 再失败只记日志——消息转发优先，卡片只是锦上添花。发卡后清空这个
-// 新话题的置顶列表，管理员可自行决定是否置顶。
+// 再失败只记日志——消息转发优先，卡片只是锦上添花。发卡后只取消
+// 资料卡自身的置顶，不删除消息，也不影响话题内其他置顶。
 // 返回值：成功为 { ok: true }；两次都失败为 { ok: false, missing }，
 // missing 表示最后一次失败属于 thread not found 类错误（话题不存在
 // 或刚建好不可写），建话题方据此判断要不要当场重建话题。
@@ -531,19 +532,21 @@ async function sendTopicInfoCard(userId, info, env, threadId) {
   let lastError = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await tg("sendMessage", {
+      const sent = await tg("sendMessage", {
         chat_id: adminChatId(env),
         message_thread_id: threadId,
         text: info,
         reply_markup: profileButton(userId)
       }, env);
-      try {
-        await tg("unpinAllForumTopicMessages", {
-          chat_id: adminChatId(env),
-          message_thread_id: threadId
-        }, env);
-      } catch (e) {
-        console.error("new topic auto-unpin failed", userId, e && e.message);
+      if (sent?.message_id) {
+        try {
+          await tg("unpinChatMessage", {
+            chat_id: adminChatId(env),
+            message_id: sent.message_id
+          }, env);
+        } catch (e) {
+          console.error("new topic info card unpin failed", userId, e && e.message);
+        }
       }
       return { ok: true };
     } catch (e) {
