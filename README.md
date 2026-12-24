@@ -79,6 +79,19 @@
    - 点 **Deploy** 保存。
 6. （可选但推荐）绑定 D1：左侧 **Workers & Pages** → **D1 SQL Database** → **Create** 建一个数据库（名字随便起，比如 `tgbot-antispam`），再回 Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**，变量名填 `BOT_DB`，选刚建的数据库，点 **Deploy**。不绑也能用（自动退回 KV）。
 
+### 4.5 方式二：Fork 一键同步部署（推荐长期用）
+
+上面的手动粘贴适合快速试用；想以后一键同步更新，用 Fork 部署：
+
+1. 在 GitHub 上 Fork 本仓库到你自己的账号。
+2. 先按上面第 4 步的说明在 Cloudflare 后台建好 KV 命名空间（和可选的 D1 数据库），记下它们的 ID。
+3. 在你 Fork 的仓库里编辑 `wrangler.toml`，把三处占位值改成你自己的：`ADMIN_CHAT_ID`（管理群 ID）、KV 的 `id`、D1 的 `database_name` 和 `database_id`（不用 D1 就删掉那一段）。
+4. Cloudflare 后台 → **Workers & Pages** → **Create** → 选择连接 Git 仓库（Import a repository），授权 GitHub 后选你 Fork 的仓库，构建设置保持默认（部署命令 `npx wrangler deploy`），点部署。
+5. 部署后到 Worker → **Settings** → **Variables** 添加密钥：`BOT_TOKEN`、`WEBHOOK_SECRET`，以及可选的 `CAS_API_KEY`（获取路径见第 4 步）。密钥不要写进 `wrangler.toml`。
+6. 继续下面第 5 步设置 webhook、第 6 步注册菜单。
+
+以后本仓库更新时，在 GitHub 打开你 Fork 的仓库点 **Sync fork**，Cloudflare 会自动拉取新代码重新部署，密钥和绑定都不受影响。如果同步时提示 `wrangler.toml` 冲突，保留你自己填的那份值即可。
+
 ### 5. 设置 webhook
 
 让 Telegram 把消息推给 Worker。把下面命令里的三处换成你自己的值，在终端或者浏览器里打开执行一次：

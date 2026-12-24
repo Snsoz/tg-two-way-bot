@@ -80,6 +80,19 @@ You need:
    - Click **Deploy** to save.
 6. (Optional but recommended) Bind D1: **Workers & Pages** → **D1 SQL Database** → **Create** a database (any name, e.g. `tgbot-antispam`), then back in your Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**. The variable name must be `BOT_DB`; select the database and click **Deploy**. Skipping this still works (falls back to KV).
 
+### 4.5 Option two: Fork deployment with one-click sync updates (recommended long-term)
+
+The manual paste above is fine for a quick try; for one-click updates later, deploy from a Fork:
+
+1. Fork this repository to your own GitHub account.
+2. Create the KV namespace (and optionally the D1 database) in the Cloudflare dashboard as described in step 4, and note their IDs.
+3. In your Fork, edit `wrangler.toml` and replace the three placeholders with your own values: `ADMIN_CHAT_ID` (admin group ID), the KV `id`, and the D1 `database_name` / `database_id` (delete that block if you don't want D1).
+4. Cloudflare dashboard → **Workers & Pages** → **Create** → connect a Git repository (Import a repository), authorize GitHub, pick your Fork, keep the default build settings (deploy command `npx wrangler deploy`), and deploy.
+5. After deploying, add the secrets under Worker → **Settings** → **Variables**: `BOT_TOKEN`, `WEBHOOK_SECRET`, and optionally `CAS_API_KEY` (see step 4 for how to get one). Never put secrets in `wrangler.toml`.
+6. Continue with step 5 (webhook) and step 6 (command menu) below.
+
+When this repository updates later, open your Fork on GitHub and click **Sync fork** — Cloudflare pulls the new code and redeploys automatically, leaving your secrets and bindings untouched. If syncing reports a `wrangler.toml` conflict, keep the version with your own values.
+
 ### 5. Set the webhook
 
 Let Telegram push messages to the Worker. Replace the three values in the URL below with your own and open it once in a terminal or browser:
