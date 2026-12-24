@@ -40,7 +40,8 @@
  *   （emap:<chatId>:<messageId>，3 天过期；Telegram 编辑窗口约 48 小时）。
  *   删除消息 Telegram 不向机器人推送通知，无法同步。
  *   注意：webhook 的 allowed_updates 必须包含 edited_message，编辑事件
- *   才会推送；Worker 首次处理更新时自检并自动补齐（ensureWebhook）。
+ *   才会推送；还要包含 my_chat_member，才能知道用户屏蔽机器人并清除
+ *   验证状态。Worker 首次处理更新时会自检并自动补齐（ensureWebhook）。
  *
  * 话题失效自愈：管理员删掉某用户话题后，该用户再发消息时机器人会
  * 识别 thread not found 报错，清掉旧映射、自动重建话题并重发，
@@ -83,7 +84,7 @@
  * 表情回应同步：管理员在话题里给用户消息点表情，用户侧原消息
  *   同步出现（显示为机器人点的）；用户点管理员消息，话题里
  *   那条同步。取消回应同样同步。webhook 的 allowed_updates
- *   必须包含 message_reaction，ensureWebhook 会自动补齐。
+ *   必须包含 message_reaction 和 my_chat_member，ensureWebhook 会自动补齐。
  */
 
 const TG_API = "https://api.telegram.org";
@@ -182,10 +183,11 @@ async function registerCommands(env) {
   return { userCommands: USER_COMMANDS.length, adminCommands: ADMIN_COMMANDS.length };
 }
 
-// Webhook 自检：edited_message 必须在 allowed_updates 里，编辑事件才会
-// 推送到 Worker。历史上设置 webhook 时若只订阅了 message，编辑同步就
-// 永远收不到事件。这里在首次处理更新时检查一次，发现缺失就用当前
-// 注册的 URL 和现有密钥重新 setWebhook 补齐，不改变任何其他配置。
+// Webhook 自检：edited_message、message_reaction 和 my_chat_member 必须在
+// allowed_updates 里，编辑/表情回应/用户屏蔽事件才会推送到 Worker。
+// 历史上设置 webhook 时若只订阅了 message，相关事件就永远收不到。
+// 这里在首次处理更新时检查一次，发现缺失就用当前注册的 URL 和现有
+// 密钥重新 setWebhook 补齐，不改变任何其他配置。
 let webhookEnsured = false;
 
 async function ensureWebhook(env) {
@@ -194,14 +196,19 @@ async function ensureWebhook(env) {
     const allowed = info?.allowed_updates;
     // allowed_updates 不存在 = Telegram 推送全部类型，无需处理。
     if (!info?.url || !Array.isArray(allowed) ||
-        (allowed.includes("edited_message") && allowed.includes("message_reaction"))) return;
+        (allowed.includes("edited_message") &&
+         allowed.includes("message_reaction") &&
+         allowed.includes("my_chat_member"))) return;
     await tg("setWebhook", {
       url: info.url,
       secret_token: env.WEBHOOK_SECRET,
-      allowed_updates: ["message", "edited_message", "callback_query", "message_reaction"],
+      allowed_updates: [
+        "message", "edited_message", "callback_query", "message_reaction",
+        "my_chat_member"
+      ],
       drop_pending_updates: false
     }, env);
-    console.log("Webhook allowed_updates fixed: edited_message/message_reaction added");
+    console.log("Webhook allowed_updates fixed: edited_message/message_reaction/my_chat_member added");
   } catch (error) {
     console.error("ensureWebhook failed:", error?.message || String(error));
   }
@@ -238,6 +245,7 @@ export default {
       }
       try {
         const result = await registerCommands(env);
+        await ensureWebhook(env);
         return Response.json({ ok: true, ...result });
       } catch (error) {
         return Response.json({ ok: false, error: error?.message || String(error) }, { status: 500 });
@@ -333,6 +341,10 @@ export default {
 
       if (update.message_reaction) {
         await handleMessageReaction(update.message_reaction, env);
+      }
+
+      if (update.my_chat_member) {
+        await handleMyChatMember(update.my_chat_member, env);
       }
       return new Response("OK", { status: 200 });
     } catch (error) {
@@ -1620,11 +1632,13 @@ const VERIFY_PAGE_HTML = `<!DOCTYPE html>
 // 流程：未验证用户（含老用户）私聊发消息 → 消息先扣在 KV（vhold:），
 // 机器人回一条带两个并排按钮的验证提示：「🧩 滑动验证」打开小程序
 // 验证页，只做滑块拼图（/verify/submit 核对，拼图缺口坐标只存
-// 服务端）；「🧮 答题验证」直接在聊天里答三数加减题（答案 0–20，
+// 服务端）；「🧮 答题验证」直接在聊天里答两个个位数加减题（答案 0–18，
 // 正确答案只存服务端 vquiz:）。通过后写入 verified:（永久免验证），并把
 // 扣下的消息按原顺序走正常流程补转发。
 // BotFather 无需任何设置：内联按钮的 web_app 直接打开 Worker 的
 // /verify 页面。答错 3 次与滑块共用 60 秒冷却（vcool:）；题目 5 分钟过期。
+// 用户屏蔽机器人后会自动清除验证状态；清空聊天记录不会通知机器人，
+// 可手动发送 /reset 重新验证。
 // KV 键：verified:<userId> / vhold:<userId> / vprompt:<userId> / vprompt_msgs:<userId> / vquiz_msgs:<userId> /
 //       vchal:<nonce> / vchal_user:<userId> / vquiz:<userId> / vcool:<userId>
 
@@ -1681,6 +1695,34 @@ async function deleteVerifyMessages(userId, env, keys, beforeTs = Infinity) {
 
 async function deleteVerifyPrompts(userId, env, beforeTs = Infinity) {
   await deleteVerifyMessages(userId, env, ["vprompt_msgs", "vquiz_msgs"], beforeTs);
+}
+
+// 清除一次性真人验证的全部状态。用户屏蔽机器人后 Telegram 会推送
+// my_chat_member=kicked；解除屏蔽后再次发消息就会重新进入验证流程。
+// /reset 也调用这里，供“清空聊天记录但 Telegram 没有事件”的情况手动使用。
+async function resetVerificationState(userId, env) {
+  const id = String(userId);
+  try {
+    await deleteVerifyPrompts(id, env);
+  } catch (error) {
+    console.error("delete old verification messages failed:", error?.message || String(error));
+  }
+
+  const nonce = await env.BOT_DATA.get(`vchal_user:${id}`);
+  const keys = [
+    `verified:${id}`,
+    `vhold:${id}`,
+    `vprompt:${id}`,
+    `vprompt_msgs:${id}`,
+    `vquiz_msgs:${id}`,
+    `vchal_user:${id}`,
+    `vquiz:${id}`,
+    `vcool:${id}`,
+    `vfail:${id}`,
+    `appeal_state:${id}`
+  ];
+  if (nonce) keys.push(`vchal:${nonce}`);
+  for (const key of keys) await env.BOT_DATA.delete(key);
 }
 
 async function sendVerifyPrompt(message, env, force = false) {
@@ -2665,6 +2707,11 @@ async function handleMessage(message, env, ctx) {
   // 私聊 /start 返回说明。/help 已去掉，不再是用户指令。
   if (message.text) {
     const privateCommand = message.text.trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+    if (privateCommand === "/reset") {
+      await resetVerificationState(userId, env);
+      await sendVerifyPrompt(message, env, true);
+      return;
+    }
     if (privateCommand === "/start") {
       // 未验证用户发 /start：直接给验证提示（验证一次，之后免验证）。
       if (privateCommand === "/start" && !(await isVerified(userId, env))) {
@@ -2850,6 +2897,20 @@ async function handleTopicCloseEvent(message, env) {
     console.warn(`[topic] reopened for user ${userId}, thread ${threadId}`);
   }
   return true;
+}
+
+// 私聊用户屏蔽机器人时，Telegram 会把机器人在该私聊中的状态改为
+// kicked，并推送 my_chat_member。清掉永久验证标记和未完成验证缓存，
+// 用户解除屏蔽后再次发消息就会重新验证。清空聊天记录不会产生此事件，
+// 因此由私聊 /reset 提供手动重置入口。
+async function handleMyChatMember(change, env) {
+  if (!change?.chat || change.chat.type !== "private") return;
+  const status = change.new_chat_member?.status;
+  if (status !== "kicked" && status !== "left") return;
+  const userId = String(change.chat.id);
+  if (!/^\d+$/.test(userId)) return;
+  await resetVerificationState(userId, env);
+  console.log(`[verification] cleared after private chat status ${status} for user ${userId}`);
 }
 
 async function handleAdminMessage(message, env) {

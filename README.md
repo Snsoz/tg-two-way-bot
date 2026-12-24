@@ -119,7 +119,7 @@
 https://api.telegram.org/bot你的BOT_TOKEN/setWebhook?url=你的WORKER_URL&secret_token=你的WEBHOOK_SECRET
 
 - 你的 Worker 地址形如 `https://tgbot.<你的子域名>.workers.dev`（子域名在 Cloudflare Dashboard 的 Workers 页面能看到），填根地址就行，后面不要加路径。
-- `allowed_updates` 里的 `edited_message` 和 `message_reaction` 不要漏：漏了它们，Telegram 不会推送编辑/表情回应事件，编辑同步和表情回应同步就不工作。（Worker 本身有自检，第一次收到消息时发现漏了会自动补上，但一次设对最省事。）
+- `allowed_updates` 里的 `edited_message`、`message_reaction` 和 `my_chat_member` 不要漏：漏了它们，Telegram 不会推送编辑、表情回应或用户屏蔽事件。Worker 本身有自检，第一次收到消息时发现漏了会自动补上，但一次设对最省事。
 - 返回 `{"ok":true,...}` 就是成功。
 
 ### 6. 注册命令菜单
@@ -131,8 +131,10 @@ https://api.telegram.org/bot你的BOT_TOKEN/setWebhook?url=你的WORKER_URL&secr
 ### 7. 验证
 
 1. 打开 `https://<你的Worker地址>/`，应该看到 `Telegram two-way bot is running`。
-2. 用另一个账号（或让朋友）给机器人私聊发一条消息：对方会先收到真人验证（点「🧩 滑动验证」拖滑块，或点「🧮 答题验证」在聊天里答一道算术题），通过后管理群里多出一个以对方名字命名的话题，里面有他的资料卡片和这条消息。验证只做一次，之后直接聊天。
+2. 用另一个账号（或让朋友）给机器人私聊发一条消息：对方会先收到真人验证（点「🧩 滑动验证」拖滑块，或点「🧮 答题验证」在聊天里答一道算术题），通过后管理群里多出一个以对方名字命名的话题，里面有他的资料卡片和这条消息。验证只做一次，之后直接聊天。用户屏蔽机器人后，Worker 会清掉验证状态；解除屏蔽后再次发消息会重新验证。
 3. 在话题里回复一句，对方应该能收到。
+
+如果用户只是清空了聊天记录，Telegram 不会把这个动作通知机器人，机器人无法自动判断。用户可以在私聊中手动发送 `/reset`，清掉本次验证状态并重新弹出验证窗口。
 
 ## 老用户升级
 
@@ -157,6 +159,7 @@ https://api.telegram.org/bot你的BOT_TOKEN/setWebhook?url=你的WORKER_URL&secr
 | 命令 | 说明 |
 | --- | --- |
 | `/start` | 开始使用 |
+| `/reset` | 清除验证状态并重新进行真人验证（聊天记录被清空时手动使用） |
 
 ### 管理命令（只在管理群里用，且只有群管理员能用）
 
