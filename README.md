@@ -65,7 +65,22 @@
 4. 在群里随便发一条消息。
 5. 打开 [@userinfobot](https://t.me/userinfobot) 点击下方菜单选择My Forum然后选择管理群即可获取ID
 
-### 4. 部署 Cloudflare Worker
+### 4. 方式一：Fork 一键同步部署（推荐）
+
+推荐用 Fork 部署：以后本仓库更新，你在 GitHub 点一下 Sync fork，Cloudflare 自动重新部署，不用手动复制代码。
+
+1. 在 GitHub 上 Fork 本仓库到你自己的账号。
+2. 在 Cloudflare 后台建好 KV 命名空间（**Workers & Pages** → **KV** → **Create a namespace**，名字随便起）和可选的 D1 数据库（**Workers & Pages** → **D1 SQL Database** → **Create**，比如 `tgbot-antispam`），记下它们的 ID。
+3. 在你 Fork 的仓库里编辑 `wrangler.toml`，把三处占位值改成你自己的：`ADMIN_CHAT_ID`（管理群 ID）、KV 的 `id`、D1 的 `database_name` 和 `database_id`（不用 D1 就删掉那一段）。
+4. Cloudflare 后台 → **Workers & Pages** → **Create** → 选择连接 Git 仓库（Import a repository），授权 GitHub 后选你 Fork 的仓库，构建设置保持默认（部署命令 `npx wrangler deploy`），点部署。
+5. 部署后到 Worker → **Settings** → **Variables** 添加密钥：`BOT_TOKEN`、`WEBHOOK_SECRET`，以及可选的 `CAS_API_KEY`（获取路径：打开 [combot.org](https://combot.org) 用 Telegram 登录 → 右上角齿轮「设置」→「开发者」→ 复制「API 密钥」）。密钥不要写进 `wrangler.toml`。
+6. 继续下面第 5 步设置 webhook、第 6 步注册菜单。
+
+以后本仓库更新时，在 GitHub 打开你 Fork 的仓库点 **Sync fork**，Cloudflare 会自动拉取新代码重新部署，密钥和绑定都不受影响。如果同步时提示 `wrangler.toml` 冲突，保留你自己填的那份值即可。
+
+### 4.5 方式二：手动粘贴部署
+
+不想 Fork 的话也可以手动部署，更新时需要重新复制一遍 `worker.js` 粘贴部署：
 
 1. 登录 Cloudflare Dashboard → **Workers & Pages** → **Create** → 选 **Worker**，起个名字（比如 `tgbot`），点 **Deploy**。
 2. 点 **Edit code**，把本仓库的 `worker.js` 全部内容粘贴进去，点 **Deploy**。
@@ -79,19 +94,6 @@
    - 点 **Deploy** 保存。
 6. （可选但推荐）绑定 D1：左侧 **Workers & Pages** → **D1 SQL Database** → **Create** 建一个数据库（名字随便起，比如 `tgbot-antispam`），再回 Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**，变量名填 `BOT_DB`，选刚建的数据库，点 **Deploy**。不绑也能用（自动退回 KV）。
 
-### 4.5 方式二：Fork 一键同步部署（推荐长期用）
-
-上面的手动粘贴适合快速试用；想以后一键同步更新，用 Fork 部署：
-
-1. 在 GitHub 上 Fork 本仓库到你自己的账号。
-2. 先按上面第 4 步的说明在 Cloudflare 后台建好 KV 命名空间（和可选的 D1 数据库），记下它们的 ID。
-3. 在你 Fork 的仓库里编辑 `wrangler.toml`，把三处占位值改成你自己的：`ADMIN_CHAT_ID`（管理群 ID）、KV 的 `id`、D1 的 `database_name` 和 `database_id`（不用 D1 就删掉那一段）。
-4. Cloudflare 后台 → **Workers & Pages** → **Create** → 选择连接 Git 仓库（Import a repository），授权 GitHub 后选你 Fork 的仓库，构建设置保持默认（部署命令 `npx wrangler deploy`），点部署。
-5. 部署后到 Worker → **Settings** → **Variables** 添加密钥：`BOT_TOKEN`、`WEBHOOK_SECRET`，以及可选的 `CAS_API_KEY`（获取路径见第 4 步）。密钥不要写进 `wrangler.toml`。
-6. 继续下面第 5 步设置 webhook、第 6 步注册菜单。
-
-以后本仓库更新时，在 GitHub 打开你 Fork 的仓库点 **Sync fork**，Cloudflare 会自动拉取新代码重新部署，密钥和绑定都不受影响。如果同步时提示 `wrangler.toml` 冲突，保留你自己填的那份值即可。
-
 ### 4.6 方式三：AI 部署（把提示词发给 AI，让它带你部署）
 
 不想自己看教程的话，把下面这段提示词整段复制，发给能操作浏览器或终端的 AI 助手（比如 Muse、ChatGPT、Claude），它会照着本仓库的说明一步步带你部署完：
@@ -99,7 +101,7 @@
 ```text
 请帮我部署这个 Telegram 双向客服机器人：https://github.com/ziixiix/tg-two-way-bot
 先通读仓库的 README.md，再开始动手。要求：
-1. 优先用 Fork 一键同步部署（方式二）：Fork 仓库、改 wrangler.toml 里的占位值、Cloudflare 连接 Git 仓库自动构建，以后我点 Sync fork 就能更新。
+1. 优先用 Fork 一键同步部署（方式一）：Fork 仓库、改 wrangler.toml 里的占位值、Cloudflare 连接 Git 仓库自动构建，以后我点 Sync fork 就能更新。
 2. 一步一步来，每步告诉我你在做什么、需要我提供什么。需要我准备的东西提前列清单：Telegram 机器人 token（@BotFather 创建）、开启话题的管理群 ID、Cloudflare 账号。
 3. 密钥（BOT_TOKEN、WEBHOOK_SECRET、CAS_API_KEY）只填进 Cloudflare 后台的 Secret，不要写进任何文件、不要提交到 Git；能让我自己在后台粘贴的，就让我自己填，你只告诉我填在哪。
 4. 部署完帮我设置 webhook、注册命令菜单，最后打开 Worker 地址验证显示 "Telegram two-way bot is running"，并让我用另一个账号给机器人发条消息实测话题转发。

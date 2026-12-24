@@ -66,7 +66,22 @@ You need:
 4. Send any message in the group.
 5. Open [@userinfobot](https://t.me/userinfobot) , tap the menu, choose My Forum, then select the admin group to get its ID.
 
-### 4. Deploy the Cloudflare Worker
+### 4. Option one: Fork deployment with one-click sync updates (recommended)
+
+Fork deployment is recommended: when this repo updates later, one click on Sync fork in GitHub makes Cloudflare redeploy automatically — no manual code copying.
+
+1. Fork this repository to your own GitHub account.
+2. Create a KV namespace in the Cloudflare dashboard (**Workers & Pages** → **KV** → **Create a namespace**, any name) and optionally a D1 database (**Workers & Pages** → **D1 SQL Database** → **Create**, e.g. `tgbot-antispam`), and note their IDs.
+3. In your Fork, edit `wrangler.toml` and replace the three placeholders with your own values: `ADMIN_CHAT_ID` (admin group ID), the KV `id`, and the D1 `database_name` / `database_id` (delete that block if you don't want D1).
+4. Cloudflare dashboard → **Workers & Pages** → **Create** → connect a Git repository (Import a repository), authorize GitHub, pick your Fork, keep the default build settings (deploy command `npx wrangler deploy`), and deploy.
+5. After deploying, add the secrets under Worker → **Settings** → **Variables**: `BOT_TOKEN`, `WEBHOOK_SECRET`, and optionally `CAS_API_KEY` (get it at [combot.org](https://combot.org): log in with Telegram → Settings gear → Developers → copy the API key). Never put secrets in `wrangler.toml`.
+6. Continue with step 5 (webhook) and step 6 (command menu) below.
+
+When this repository updates later, open your Fork on GitHub and click **Sync fork** — Cloudflare pulls the new code and redeploys automatically, leaving your secrets and bindings untouched. If syncing reports a `wrangler.toml` conflict, keep the version with your own values.
+
+### 4.5 Option two: manual paste deployment
+
+If you'd rather not fork, deploy manually — updates then mean copying `worker.js` and pasting it again:
 
 1. Log in to the Cloudflare Dashboard → **Workers & Pages** → **Create** → choose **Worker**, give it a name (e.g. `tgbot`), and click **Deploy**.
 2. Click **Edit code**, paste the entire contents of this repo's `worker.js`, and click **Deploy**.
@@ -80,19 +95,6 @@ You need:
    - Click **Deploy** to save.
 6. (Optional but recommended) Bind D1: **Workers & Pages** → **D1 SQL Database** → **Create** a database (any name, e.g. `tgbot-antispam`), then back in your Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**. The variable name must be `BOT_DB`; select the database and click **Deploy**. Skipping this still works (falls back to KV).
 
-### 4.5 Option two: Fork deployment with one-click sync updates (recommended long-term)
-
-The manual paste above is fine for a quick try; for one-click updates later, deploy from a Fork:
-
-1. Fork this repository to your own GitHub account.
-2. Create the KV namespace (and optionally the D1 database) in the Cloudflare dashboard as described in step 4, and note their IDs.
-3. In your Fork, edit `wrangler.toml` and replace the three placeholders with your own values: `ADMIN_CHAT_ID` (admin group ID), the KV `id`, and the D1 `database_name` / `database_id` (delete that block if you don't want D1).
-4. Cloudflare dashboard → **Workers & Pages** → **Create** → connect a Git repository (Import a repository), authorize GitHub, pick your Fork, keep the default build settings (deploy command `npx wrangler deploy`), and deploy.
-5. After deploying, add the secrets under Worker → **Settings** → **Variables**: `BOT_TOKEN`, `WEBHOOK_SECRET`, and optionally `CAS_API_KEY` (see step 4 for how to get one). Never put secrets in `wrangler.toml`.
-6. Continue with step 5 (webhook) and step 6 (command menu) below.
-
-When this repository updates later, open your Fork on GitHub and click **Sync fork** — Cloudflare pulls the new code and redeploys automatically, leaving your secrets and bindings untouched. If syncing reports a `wrangler.toml` conflict, keep the version with your own values.
-
 ### 4.6 Option three: AI deployment (send the prompt to an AI and let it walk you through)
 
 If you'd rather not follow the tutorial yourself, copy the whole prompt below and send it to an AI assistant that can operate a browser or terminal (e.g. Muse, ChatGPT, Claude). It will deploy the bot with you step by step following this repo's README:
@@ -100,7 +102,7 @@ If you'd rather not follow the tutorial yourself, copy the whole prompt below an
 ```text
 Please help me deploy this Telegram two-way support bot: https://github.com/ziixiix/tg-two-way-bot
 Read the repo's README_EN.md first, then start. Requirements:
-1. Prefer the Fork deployment with one-click sync updates (Option two): fork the repo, replace the placeholders in wrangler.toml, and connect the repo in Cloudflare for automatic builds, so I can update later with Sync fork.
+1. Prefer the Fork deployment with one-click sync updates (Option one): fork the repo, replace the placeholders in wrangler.toml, and connect the repo in Cloudflare for automatic builds, so I can update later with Sync fork.
 2. Go step by step; at each step tell me what you're doing and what you need from me. List upfront what I need to prepare: a Telegram bot token (from @BotFather), an admin group with Topics enabled and its ID, and a Cloudflare account.
 3. Secrets (BOT_TOKEN, WEBHOOK_SECRET, CAS_API_KEY) go only into Cloudflare dashboard Secrets — never into any file or Git commit. Where I can paste them into the dashboard myself, let me do it and just tell me where.
 4. After deploying, set the webhook and register the command menu for me, then verify the Worker URL shows "Telegram two-way bot is running" and have me test topic forwarding by messaging the bot from another account.
