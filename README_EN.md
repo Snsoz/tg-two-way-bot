@@ -51,7 +51,7 @@ You need:
 
 - A Telegram account.
 - A Cloudflare account (the free plan is enough).
-- A Telegram group with Topics enabled, to use as the admin group (created in step 3).
+- A private Telegram group with Topics enabled, to use as the admin group (created in step 3).
 
 ### 2. Create a Telegram bot
 
@@ -60,13 +60,15 @@ You need:
 
 ### 3. Create the admin group and get ADMIN_CHAT_ID
 
-1. Create a new Telegram group (just yourself as a member is fine).
+1. Create a new private Telegram group (just yourself as a member is fine).
 2. In the group settings, enable **Topics** — the group becomes a forum.
-3. Add the bot to the group and make it an **admin** with only the "Manage topics" right enabled (creating topics requires it, and admin status lets the bot receive all messages in topics, unrestricted by privacy mode. Pin, ban users, delete messages and other rights are not needed — the bot never pins messages, and banning only records the user on its own list without kicking them).
+3. Add the bot you created in step 2 (the one that will relay messages) to the group and make it an **admin** with only the "Manage topics" right enabled (creating topics requires it, and admin status lets the bot receive all messages in topics, unrestricted by privacy mode. Pin, ban users, delete messages and other rights are not needed — the bot never pins messages, and banning only records the user on its own list without kicking them).
 4. Send any message in the group.
 5. Open [@userinfobot](https://t.me/userinfobot) , tap the menu, choose My Forum, then select the admin group to get its ID.
 
-### 4. Option one: Fork deployment with one-click sync updates (recommended)
+### 4.0 Deployment options
+
+### 4.1 Option one: Fork deployment with one-click sync updates (recommended)
 
 Fork deployment is recommended: when this repo updates later, one click on Sync fork in GitHub makes Cloudflare redeploy automatically — no manual code copying.
 
@@ -79,7 +81,7 @@ Fork deployment is recommended: when this repo updates later, one click on Sync 
 
 When this repository updates later, open your Fork on GitHub and click **Sync fork** — Cloudflare pulls the new code and redeploys automatically, leaving your secrets and bindings untouched. If syncing reports a `wrangler.toml` conflict, keep the version with your own values.
 
-### 4.5 Option two: manual paste deployment
+### 4.2 Option two: manual paste deployment
 
 If you'd rather not fork, deploy manually — updates then mean copying `worker.js` and pasting it again:
 
@@ -95,7 +97,7 @@ If you'd rather not fork, deploy manually — updates then mean copying `worker.
    - Click **Deploy** to save.
 6. (Optional but recommended) Bind D1: **Workers & Pages** → **D1 SQL Database** → **Create** a database (any name, e.g. `tgbot-antispam`), then back in your Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**. The variable name must be `BOT_DB`; select the database and click **Deploy**. Skipping this still works (falls back to KV).
 
-### 4.6 Option three: AI deployment (send the prompt to an AI and let it walk you through)
+### 4.3 Option three: AI deployment (send the prompt to an AI and let it walk you through)
 
 If you'd rather not follow the tutorial yourself, copy the whole prompt below and send it to an AI assistant that can operate a browser or terminal (e.g. Muse, ChatGPT, Claude). It will deploy the bot with you step by step following this repo's README:
 
