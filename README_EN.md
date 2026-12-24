@@ -2,7 +2,7 @@
 
 # TG Two-Way Bot
 
-Author: TG https://t.me/ziixiix
+Author: TG [@ziixiix](https://t.me/ziixiix)
 
 A two-way contact bot running on Cloudflare Workers. Users message the bot in private chat, and their messages are automatically forwarded to your admin group, separated into one forum topic per user. When you reply inside a topic, the user receives the bot's reply, just like chatting with a real support agent. Great for customer support, submissions, or contacting a site owner — letting people reach you without exposing your personal account.
 
@@ -186,4 +186,4 @@ Beyond that, the code is complete: no features removed, no backdoors, open to re
 
 MIT License, see [LICENSE](LICENSE).
 
-Author: TG https://t.me/ziixiix
+Author: TG [@ziixiix](https://t.me/ziixiix)
