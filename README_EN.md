@@ -1,4 +1,4 @@
-[简体中文](README.md) | [English](README_EN.md)
+ [简体中文](README.md) | [English](README_EN.md)
 
 # TG Two-Way Bot
 
@@ -14,6 +14,7 @@ No server needed; the Cloudflare free plan is enough.
 - **Two-way forwarding**: text, photos, videos, files, voice messages, stickers and more are forwarded; an admin's reply in a topic is sent back to the user as-is.
 - **Reply / quote**: when an admin swipes right on a user's message in a topic and replies, the user sees it as a reply quoting their original message, and vice versa.
 - **Edit sync**: when a user or admin edits a sent message, the copy on the other side is updated too (text, media captions, and media replacement all work).
+- **Reaction sync**: when an admin reacts to a user's message in the topic, the same reaction appears on the original message on the user's side, and vice versa; removing a reaction syncs too (reactions show as coming from the bot — a Telegram Bot API limitation).
 - **User profile button**: the first info card in each topic has a "👤 View user profile" button that opens the user's profile by ID — it works even if they haven't set a @username.
 - **Profile update alerts**: when a user changes their display name or username, the topic gets an update card and the topic name is updated to match.
 - **Topic self-healing**: if an admin deletes a user's topic, the bot automatically recreates it when that user messages again and keeps forwarding — no messages are lost (older versions silently dropped messages when the mapping broke).
@@ -23,10 +24,12 @@ No server needed; the Cloudflare free plan is enough.
 - **Ban**: send `/ban` in a topic to ban that user, or ban by ID or @username; closing a topic equals `/ban` and reopening it equals `/unban`. Banned users' messages are never forwarded again. Every ban records the time, reason and original message; `/banned` pages through the list (20 per page) and `/banned <ID or @username>` shows the details.
 - **Blocked-word filter**: on by default. With filtering on, a message containing a blocked word permanently bans that user (an admin lifts it manually with `/unban`); with filtering off, nothing is checked. There is no separate auto-ban switch or window/count configuration.
 - **Silent ban**: with `/silent_ban_on`, a blocked-word ban sends no alerts at all (neither to the admin group nor to the banned user, and no topic is created for a new user); check ban records with `/banned`. `/silent_ban_off` restores the in-topic alert. Off by default.
+- **Anti-spam platform checks**: on a new user's first contact, three anti-spam platforms are queried in parallel — LOLS (no key needed), GKY / 神膠 (public lookup page at gmeow.cc), and Combot CAS (bring your own key, see the environment table; without it only the first two are used). Send `/antispam` in the admin group for a strength panel with four levels: Off / Lenient (one platform flagging only alerts in the topic; two platforms flagging bans) / Standard (default: any platform flagging silently bans; only unverified new users are checked) / Strict (verified users are re-checked too). A flagged user gets the ban reason and an "apply to unban" button with one appeal chance: pass the slider verification, submit an explanation, and it is forwarded to the admin group where an admin taps Approve / Reject; approving unbans and whitelists them (platforms won't flag them again), rejecting keeps the ban with no second appeal. Results are cached (clean 7 days, flagged 30 days) so the same user isn't queried repeatedly, and any platform that can't be reached fails open instead of banning.
+- **Default blocked words & preset groups**: a fresh deployment seeds a default blocked-word list (28 words) on first start and notifies the admin group once; review it with `/words` and adjust with `/addword` / `/delword`. Existing word lists are never overwritten. The lower half of the `/antispam` panel also has 7 preset word groups (crypto scams, TG ad blasts, gambling, fake part-time jobs, spam promo, adult spam, English ads) that admins toggle on/off as a whole group.
 - **Spam mute**: off by default. Set "mute after N messages within M minutes" (default rule: 5 messages within 1 minute, 10-minute mute), with a customizable mute duration (omit it for a permanent mute). For people who spam without using blocked words; messages during a mute are silently dropped and the mute lifts automatically when it expires.
 - **Tiered command menu**: regular users only see `/start` in the bot; the admin command menu is only visible to admins of the admin group. Admin commands sent in private chat are intercepted and never forwarded as messages. A user sending `/help` is silently dropped.
 - **Menu auto-sync**: after a deploy that changes the command menu, the Worker re-registers the menu automatically on its next cold start — no need to run `/setmenu` manually.
-- **Stats**: `/stats` shows a plain-text "Stats & Settings" view with six items — registered users, banned users, blocked-word count, keyword filter, silent ban, spam mute. Spam mute shows its rule when enabled; disabled items just show "off".
+- **Stats**: `/stats` shows a plain-text "Stats & Settings" view with seven items — registered users, banned users, blocked-word count, keyword filter, silent ban, anti-spam (current level and active platforms), spam mute. Spam mute shows its rule when enabled; disabled items just show "off".
 
 ## Architecture
 
@@ -36,6 +39,7 @@ Admin replies in a topic ──► Bot ──► sent back to the user as-is
 ```
 
 - All logic lives in a single `worker.js`; message mappings, user profiles, ban lists and settings are stored in Cloudflare KV.
+- Anti-spam query cache and unban appeals prefer a D1 database (binding name `BOT_DB`; tables are created automatically on first use). Without a D1 binding they fall back to KV with identical behavior. Binding D1 is recommended on the free plan: KV has a tight daily write limit, D1 is far roomier.
 - The bot is an admin of the admin group, so it receives all messages in the group (admin status is not limited by BotFather privacy mode).
 - The human verification page is served by the Worker itself (`/verify`) and opened with an inline Web App button in the message — **no Mini App needs to be enabled in BotFather**, and no extra keys or services are required.
 
@@ -60,7 +64,7 @@ You need:
 2. In the group settings, enable **Topics** — the group becomes a forum.
 3. Add the bot to the group and make it an **admin** with only the "Manage topics" right enabled (creating topics requires it, and admin status lets the bot receive all messages in topics, unrestricted by privacy mode. Pin, ban users, delete messages and other rights are not needed — the bot never pins messages, and banning only records the user on its own list without kicking them).
 4. Send any message in the group.
-5. Open [@userinfobot](https://t.me/userinfobot), tap the menu, choose My Forum, then select the admin group to get its ID.
+5. Open [@userinfobot](https://t.me/userinfobot) , tap the menu, choose My Forum, then select the admin group to get its ID.
 
 ### 4. Deploy the Cloudflare Worker
 
@@ -72,7 +76,9 @@ You need:
    - `BOT_TOKEN` (secret): the bot token from step 2.
    - `WEBHOOK_SECRET` (secret): any random string you make up (e.g. 16+ characters from a password generator); you will use the same value when setting the webhook.
    - `ADMIN_CHAT_ID` (text): the group ID from step 3, starting with `-100`.
+   - `CAS_API_KEY` (secret, optional): your Combot CAS anti-spam key. How to get it: open [combot.org](https://combot.org) and log in with Telegram → gear icon (Settings) at the top right → Developers ("Your Combot API key") → copy the API key. Without it, anti-spam uses only the keyless LOLS + GKY.
    - Click **Deploy** to save.
+6. (Optional but recommended) Bind D1: **Workers & Pages** → **D1 SQL Database** → **Create** a database (any name, e.g. `tgbot-antispam`), then back in your Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**. The variable name must be `BOT_DB`; select the database and click **Deploy**. Skipping this still works (falls back to KV).
 
 ### 5. Set the webhook
 
@@ -81,7 +87,7 @@ Let Telegram push messages to the Worker. Replace the three values in the URL be
 https://api.telegram.org/botYOUR_BOT_TOKEN/setWebhook?url=YOUR_WORKER_URL&secret_token=YOUR_WEBHOOK_SECRET
 
 - Your Worker URL looks like `https://tgbot.<your-subdomain>.workers.dev` (the subdomain is shown on the Workers page in the Cloudflare Dashboard). Use the root URL only, no path after it.
-- Don't leave `edited_message` out of `allowed_updates`: without it, Telegram won't push edit events and edit sync won't work. (The Worker self-checks on the first message it receives and adds it automatically if missing, but setting it right the first time saves trouble.)
+- Don't leave `edited_message` and `message_reaction` out of `allowed_updates`: without them, Telegram won't push edit/reaction events and edit sync and reaction sync won't work. (The Worker self-checks on the first message it receives and adds it automatically if missing, but setting it right the first time saves trouble.)
 - A response of `{"ok":true,...}` means success.
 
 ### 6. Register the command menu
@@ -121,6 +127,7 @@ The menu also re-registers itself automatically the first time the Worker runs a
 | `/words` | View blocked words |
 | `/filter_on` / `/filter_off` | Enable / disable keyword filtering (on = a blocked-word hit permanently bans; off = nothing is checked) |
 | `/silent_ban_on` / `/silent_ban_off` | Enable / disable silent ban (on = blocked-word bans send no alert and create no topic) |
+| `/antispam` | Anti-spam strength 🛡️: panel to switch Off / Lenient / Standard / Strict and toggle preset blocked-word groups |
 | `/spam_set <window> <count> [mute duration]` | Set the spam-mute rule, e.g. `/spam_set 1m 5 10m` = mute for 10 minutes after 5 messages within 1 minute; omit the duration for a permanent mute |
 | `/spam_on` / `/spam_off` | Enable / disable spam mute |
 | `/spam_reset` | Clear a user's spam count and lift their mute, e.g. `/spam_reset 123456789` |
@@ -138,6 +145,8 @@ Sending a nonexistent command in the admin group only gets the reply "没这个�
 | `WEBHOOK_SECRET` | secret · string | Webhook secret; any random string you choose; the `secret_token` used when setting the webhook must be the same one | Yes |
 | `ADMIN_CHAT_ID` | text · integer | The admin group's chat_id (starts with `-100`); the bot only handles admin commands and topic replies in this group | Yes |
 | `BOT_DATA` | KV namespace binding | A Cloudflare KV namespace for user profiles, topic mappings, ban lists, blocked words, message-edit mappings and verification status; the binding variable name must be `BOT_DATA` | Yes |
+| `CAS_API_KEY` | secret · string | Combot CAS anti-spam key; get it at [combot.org](https://combot.org) (log in with Telegram → Settings gear → Developers → copy the API key); use your own. Without it, anti-spam uses only LOLS + GKY | No |
+| `BOT_DB` | D1 database binding | A Cloudflare D1 database for the anti-spam query cache and unban appeals (tables auto-created); the binding variable name must be `BOT_DB`. Without it, KV is used instead | No (recommended) |
 
 There is no server — just this set of variables.
 
@@ -147,7 +156,7 @@ This repo is the open-source version and contains no real secrets or personal in
 
 | Item | What the open-source version looks like | What you need to do |
 | --- | --- | --- |
-| All secrets and group IDs (`BOT_TOKEN`, `WEBHOOK_SECRET`, `ADMIN_CHAT_ID`) | Not in the code at all — they come from environment variables | Fill in your own values using the table above; never write them into the code or commit them to Git |
+| All secrets and group IDs (`BOT_TOKEN`, `WEBHOOK_SECRET`, `ADMIN_CHAT_ID`, `CAS_API_KEY`) | Not in the code at all — they come from environment variables | Fill in your own values using the table above; never write them into the code or commit them to Git |
 | User data (profiles, topic mappings, ban lists, blocked words, edit mappings) | Not in the repo — at runtime it all lives in your own Cloudflare KV | Nothing |
 
 Beyond that, the code is complete: no features removed, no backdoors, open to review.
@@ -157,9 +166,17 @@ Beyond that, the code is complete: no features removed, no backdoors, open to re
 - **Messages held before human verification** are kept for at most 5 messages and 24 hours; if verification isn't completed in time, they are discarded. The slider verification page opens inside Telegram (Web App); if a third-party client or some network can't open it, use the in-chat quiz verification instead.
 - **Deleted messages can't be synced**: Telegram doesn't notify bots when a message is deleted, so if the other side deletes a message, your copy stays. This is a Telegram platform limitation; every bot has it.
 - **Edit sync only works for messages forwarded after deployment**, and message mappings are kept in KV for only 3 days; Telegram itself only allows editing messages from about the last 48 hours, which is enough in practice.
+- **GKY （神膠） has no official API**; the bot parses its public lookup page (gmeow.cc). If they redesign the page or add a captcha, that layer fails open (no false bans) and LOLS/CAS keep working.
+- **Anti-spam appeals use slider verification only** (no quiz fallback). Reaction sync only works for messages with a forwarding mapping (kept 3 days), and reactions appear as the bot's.
 - **The `tg://user?id=` profile button** opens the user's profile in the official Telegram client; whether you can message them directly from there depends on their privacy settings (replying through the bot's topic is unaffected).
 
 ## Changelog
+
+### 2026-12-24: anti-spam platform checks, preset word groups, reaction sync
+
+- Three anti-spam platforms (LOLS, GKY, Combot CAS with optional key) with a four-level `/antispam` strength panel; flagged users are silently banned with one slider-verified appeal reviewed by admin buttons, and approvals are whitelisted. Query cache and appeals live in D1 (`BOT_DB`, optional binding, KV fallback), with quota optimizations: new users only, long-lived cache, reactions skip the dedup write.
+- Fresh deployments seed a default blocked-word list (28 words) with a one-time notice; the panel toggles 7 preset word groups.
+- Two-way reaction sync; `/help` and the menu gain `/antispam`, and `/stats` gains an anti-spam line.
 
 ### 2026-12-20: silent ban and ban details; auto-ban configuration removed
 
@@ -184,6 +201,6 @@ Beyond that, the code is complete: no features removed, no backdoors, open to re
 
 ## License
 
-MIT License, see [LICENSE](LICENSE).
+MIT License, see [LICENSE](LICENSE) .
 
 Author: TG [@ziixiix](https://t.me/ziixiix)

@@ -1,11 +1,17 @@
 /**
  * Telegram 双向客服机器人 - Cloudflare Workers 完整版
+ * 作者：TG @ziixiix（https://t.me/ziixiix）
  *
  * Cloudflare 配置：
  *   BOT_TOKEN       Secret：BotFather 机器人 Token
  *   ADMIN_CHAT_ID   Variable：管理群 chat_id
  *   WEBHOOK_SECRET  Secret：与 Telegram setWebhook 的 secret_token 完全一致相当于自己设置的密钥
  *   BOT_DATA        KV 绑定名称（必须是 BOT_DATA）
+ *   CAS_API_KEY     Secret（可选）：Combot CAS 反广告平台密钥，
+ *                   在 combot.org 设置 → 开发者里获取；不填则
+ *                   只用免密钥的 LOLS + 神膠 GKY 托底。
+ *   BOT_DB          D1 绑定名称（可选）：存反广告查询缓存与
+ *                   解封申请记录；不绑则自动退回 KV 存储。
  *
  * 管理群必须开启话题选项，并将机器人设为管理员。
  *
@@ -58,6 +64,25 @@
  * 通过后永久免验证，扣下的消息自动补转发。BotFather 无需开启
  * Mini App，内联 web_app 按钮直接打开 Worker 的 /verify 页面。
  * 答错 3 次与滑块共用 60 秒冷却（vcool:），题目 5 分钟过期。
+ *
+ * 反广告平台拦截（/antispam 面板选强度：关闭/宽松/标准/严格）：
+ *   新用户首次联系时按 TGID 查询 Combot CAS（需 CAS_API_KEY）
+ *   与 LOLS（免密钥托底）两个反广告名单，命中标记按强度处置：
+ *   宽松=单平台标记只在话题提醒、双平台标记才封；标准=任一
+ *   标记即静默封禁（不建话题、管理群不提醒），但通知用户原因
+ *   并给一次解封申诉机会（滑动验证 → 提交说明 → 管理群按钮
+ *   审核，通过解封并加白名单，不通过继续封禁，机会只有一次）；
+ *   严格=标准 + 已验证老用户也复查。查询结果缓存（D1 优先、
+ *   KV 托底）：未标记缓存 7 天，标记缓存 30 天。
+ *
+ * 默认屏蔽词：新部署首次启动自动写入内置默认词表并在管理群
+ *   通知一次；/words 查看，/addword、/delword 自定义修改。
+ *   已有词表的实例不受影响。
+ *
+ * 表情回应同步：管理员在话题里给用户消息点表情，用户侧原消息
+ *   同步出现（显示为机器人点的）；用户点管理员消息，话题里
+ *   那条同步。取消回应同样同步。webhook 的 allowed_updates
+ *   必须包含 message_reaction，ensureWebhook 会自动补齐。
  */
 
 const TG_API = "https://api.telegram.org";
@@ -78,6 +103,7 @@ const ADMIN_HELP_TEXT = [
   "/filter_off - 关闭过滤",
   "/silent_ban_on - 开启静默封禁",
   "/silent_ban_off - 关闭静默封禁",
+  "/antispam - 反广告拦截强度🛡️",
   "/banned - 封禁名单+ID/用户名查看详情",
   "",
   "/spam_set 1m 5 10m - 设置刷屏禁言规则",
@@ -110,6 +136,7 @@ const ADMIN_COMMANDS = [
   { command: "filter_off", description: "关闭过滤" },
   { command: "silent_ban_on", description: "开启静默封禁" },
   { command: "silent_ban_off", description: "关闭静默封禁" },
+  { command: "antispam", description: "反广告拦截强度🛡️" },
   { command: "banned", description: "封禁名单+ID/用户名查看详情" },
   { command: "spam_set", description: "设置刷屏禁言规则" },
   { command: "spam_reset", description: "清空计数/解除禁言" },
@@ -128,7 +155,7 @@ const ADMIN_COMMAND_NAMES = new Set([
 
 // 命令菜单版本号：改动 USER_COMMANDS / ADMIN_COMMANDS 后改这个值，
 // Worker 下次冷启动时自动重新注册菜单，不用手动跑 /setmenu。
-const MENU_VERSION = "2026-12-20-help-order";
+const MENU_VERSION = "2026-12-24-antispam2";
 
 async function ensureMenuRegistered(env) {
   try {
@@ -166,14 +193,15 @@ async function ensureWebhook(env) {
     const info = await tg("getWebhookInfo", {}, env);
     const allowed = info?.allowed_updates;
     // allowed_updates 不存在 = Telegram 推送全部类型，无需处理。
-    if (!info?.url || !Array.isArray(allowed) || allowed.includes("edited_message")) return;
+    if (!info?.url || !Array.isArray(allowed) ||
+        (allowed.includes("edited_message") && allowed.includes("message_reaction"))) return;
     await tg("setWebhook", {
       url: info.url,
       secret_token: env.WEBHOOK_SECRET,
-      allowed_updates: ["message", "edited_message", "callback_query"],
+      allowed_updates: ["message", "edited_message", "callback_query", "message_reaction"],
       drop_pending_updates: false
     }, env);
-    console.log("Webhook allowed_updates fixed: edited_message added");
+    console.log("Webhook allowed_updates fixed: edited_message/message_reaction added");
   } catch (error) {
     console.error("ensureWebhook failed:", error?.message || String(error));
   }
@@ -266,6 +294,7 @@ export default {
       webhookEnsured = true;
       await ensureWebhook(env);
       await ensureMenuRegistered(env);
+      await ensureDefaultWords(env);
     }
 
     let update;
@@ -281,7 +310,7 @@ export default {
     // 一个话题（2026-12-10 实测：删话题后用户发 1 条消息冒出两个话题）。
     // 先记再处理，24 小时过期；处理中途异常也照常返回 200，Telegram
     // 不会因此重发，所以先记不会丢消息。
-    if (update.update_id != null) {
+    if (update.update_id != null && !update.message_reaction) {
       const seenKey = `update_seen:${update.update_id}`;
       if (await env.BOT_DATA.get(seenKey)) {
         return new Response("OK", { status: 200 });
@@ -300,6 +329,10 @@ export default {
 
       if (update.callback_query) {
         await handleCallbackQuery(update.callback_query, env, ctx);
+      }
+
+      if (update.message_reaction) {
+        await handleMessageReaction(update.message_reaction, env);
       }
       return new Response("OK", { status: 200 });
     } catch (error) {
@@ -626,6 +659,7 @@ async function unbanUser(userId, env) {
   await env.BOT_DATA.delete(`ban:${userId}`);
   await env.BOT_DATA.delete(`ban_info:${userId}`);
   await env.BOT_DATA.delete(`topic_closed:${userId}`);
+  await env.BOT_DATA.put(`aswhite:${userId}`, "1");
 }
 
 async function getBanInfo(userId, env) {
@@ -636,6 +670,389 @@ async function getBanInfo(userId, env) {
     return value && typeof value === "object" ? value : null;
   } catch {
     return null;
+  }
+}
+
+
+// ---------- 默认屏蔽词 ----------
+// 内置默认词表：新部署首次启动时自动写入并通知管理员一次，
+// 之后完全由管理员用 /addword、/delword 维护，升级不会覆盖。
+const DEFAULT_BLOCKED_WORDS = [
+  "刷单返利", "兼职日结", "博彩下注", "裸聊", "稳赚不赔",
+  "贷款秒下", "加群领红包", "有码来收钱一天", "新人", "购买广告",
+  "快搜", "极搜", "独享", "跨境", "租赁", "营销", "trx",
+  "操你妈", "你妈", "澳门新葡京", "代收", "代付", "行业",
+  "项目交流", "全网", "引流", "sokwkf4bot", "虚拟"
+];
+
+async function ensureDefaultWords(env) {
+  try {
+    if ((await env.BOT_DATA.get("config:defaults_seeded")) === "1") return;
+    const existing = await env.BOT_DATA.get("config:blocked_words");
+    await env.BOT_DATA.put("config:defaults_seeded", "1");
+    if (existing !== null) return;
+    await env.BOT_DATA.put("config:blocked_words", JSON.stringify(DEFAULT_BLOCKED_WORDS));
+    await tg("sendMessage", {
+      chat_id: adminChatId(env),
+      text: [
+        `📚 已配置默认屏蔽词（共 ${DEFAULT_BLOCKED_WORDS.length} 个），关键词过滤默认开启，命中即封禁。`,
+        "",
+        "发送 /words 查看当前屏蔽词，/addword 关键词 添加，/delword 关键词 删除，可按需自定义修改。",
+        "反广告平台拦截默认标准强度，发送 /antispam 可调整。"
+      ].join("\n")
+    }, env);
+  } catch (e) {
+    console.error("ensureDefaultWords failed:", e?.message || String(e));
+  }
+}
+
+// ---------- 反广告平台拦截 ----------
+// 平台：Combot CAS（需 CAS_API_KEY 环境变量）+ LOLS（免密钥托底）
+// + 神膠 GKY（gmeow.cc 公开查询页，无官方 API，解析页面判定，
+// 页面改版或查不了时 fail-open 不拦人）。
+// 强度：off 关闭 / loose 宽松（单标记只提醒、双标记才封）/
+// standard 标准（任一标记即静默封禁+一次申诉机会，只查新用户）/
+// strict 严格（标准 + 已验证老用户复查）。
+// 查询缓存与申诉记录存 D1（BOT_DB 绑定），没绑 D1 自动退回 KV。
+const ANTISPAM_LEVELS = [
+  { key: "off", label: "关闭", desc: "不查反广告平台" },
+  { key: "loose", label: "宽松", desc: "单平台标记只在话题提醒，两个平台标记才封禁" },
+  { key: "standard", label: "标准", desc: "任一平台标记即静默封禁，给一次申诉机会（只查新用户）" },
+  { key: "strict", label: "严格", desc: "任一平台标记即封禁，已验证老用户也复查" }
+];
+
+async function getAntispamLevel(env) {
+  const value = await env.BOT_DATA.get("config:antispam_level");
+  return ANTISPAM_LEVELS.some(level => level.key === value) ? value : "standard";
+}
+
+function antispamLevelLabel(key) {
+  return ANTISPAM_LEVELS.find(level => level.key === key)?.label || "标准";
+}
+
+let d1Ready = false;
+async function ensureD1(env) {
+  if (!env.BOT_DB || d1Ready) return Boolean(env.BOT_DB);
+  try {
+    await env.BOT_DB.batch([
+      env.BOT_DB.prepare(
+        "CREATE TABLE IF NOT EXISTS antispam_cache (" +
+        "user_id TEXT NOT NULL, platform TEXT NOT NULL, banned INTEGER NOT NULL, " +
+        "checked_at INTEGER NOT NULL, PRIMARY KEY (user_id, platform))"
+      ),
+      env.BOT_DB.prepare(
+        "CREATE TABLE IF NOT EXISTS appeals (" +
+        "user_id TEXT PRIMARY KEY, status TEXT NOT NULL, platforms TEXT NOT NULL DEFAULT '', " +
+        "explanation TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, decided_at INTEGER)"
+      )
+    ]);
+    d1Ready = true;
+    return true;
+  } catch (e) {
+    console.error("ensureD1 failed:", e?.message || String(e));
+    return false;
+  }
+}
+
+// 缓存读：未标记 7 天、标记 30 天内有效；过期或无缓存返回 null。
+async function antispamCacheGet(userId, platform, env) {
+  const fresh = (banned, checkedAt) => {
+    const ttl = banned ? 30 * 24 * 3600 * 1000 : 7 * 24 * 3600 * 1000;
+    return Date.now() - checkedAt < ttl ? banned : null;
+  };
+  if (await ensureD1(env)) {
+    try {
+      const row = await env.BOT_DB.prepare(
+        "SELECT banned, checked_at FROM antispam_cache WHERE user_id = ? AND platform = ?"
+      ).bind(String(userId), platform).first();
+      if (row) return fresh(row.banned === 1, Number(row.checked_at));
+      return null;
+    } catch (e) {
+      console.error("antispam D1 cache read failed:", e?.message || String(e));
+    }
+  }
+  try {
+    const raw = await env.BOT_DATA.get(`ascache:${platform}:${userId}`);
+    if (!raw) return null;
+    const value = JSON.parse(raw);
+    return fresh(value.banned === true, Number(value.at) || 0);
+  } catch {
+    return null;
+  }
+}
+
+async function antispamCachePut(userId, platform, banned, env) {
+  if (await ensureD1(env)) {
+    try {
+      await env.BOT_DB.prepare(
+        "INSERT INTO antispam_cache (user_id, platform, banned, checked_at) VALUES (?, ?, ?, ?) " +
+        "ON CONFLICT(user_id, platform) DO UPDATE SET banned = excluded.banned, checked_at = excluded.checked_at"
+      ).bind(String(userId), platform, banned ? 1 : 0, Date.now()).run();
+      return;
+    } catch (e) {
+      console.error("antispam D1 cache write failed:", e?.message || String(e));
+    }
+  }
+  try {
+    await env.BOT_DATA.put(`ascache:${platform}:${userId}`,
+      JSON.stringify({ banned, at: Date.now() }),
+      { expirationTtl: 31 * 24 * 3600 });
+  } catch {}
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 3000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    if (!response.ok) return null;
+    return await response.json().catch(() => null);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 单平台查询：返回 true=被标记 / false=干净 / null=查不了
+// （未配置密钥、接口故障、超时）。查不了不拦人，避免平台故障误封。
+async function checkPlatform(userId, platform, env) {
+  const cached = await antispamCacheGet(userId, platform, env);
+  if (cached !== null) return cached;
+  let banned = null;
+  if (platform === "lols") {
+    const data = await fetchJsonWithTimeout(`https://api.lols.bot/account?id=${userId}`);
+    if (data && data.ok === true && typeof data.banned === "boolean") banned = data.banned;
+  } else if (platform === "gky") {
+    // 神膠没有公开 API，用其公开查询页判定：有封锁记录的页面含
+    // "Recorded Date"，无记录含 "has no ban record"；两者都
+    // 匹配不到（页面改版/被拦截）返回 null 放行，不误封。
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      const response = await fetch(
+        `https://gkybot.gmeow.cc/banlist?tgid=${userId}`,
+        { headers: { accept: "text/html" }, signal: controller.signal }
+      ).finally(() => clearTimeout(timer));
+      if (response.ok) {
+        const html = await response.text();
+        if (html.includes("has no ban record")) banned = false;
+        else if (html.includes("Recorded Date") && html.includes(String(userId))) banned = true;
+      }
+    } catch {}
+  } else if (platform === "cas") {
+    if (!env.CAS_API_KEY) return null;
+    const data = await fetchJsonWithTimeout(
+      `https://api.cas.chat/check?user_id=${userId}`,
+      { headers: { authorization: `Bearer ${env.CAS_API_KEY}` } }
+    );
+    if (data && data.ok === true) banned = true;
+    else if (data && data.ok === false && /not found/i.test(String(data.description || ""))) banned = false;
+  }
+  if (banned !== null) await antispamCachePut(userId, platform, banned, env);
+  return banned;
+}
+
+// 综合判定：{ action: "pass" | "warn" | "ban", platforms: ["Combot CAS", ...] }
+async function evaluateAntispam(userId, env) {
+  const level = await getAntispamLevel(env);
+  if (level === "off") return { action: "pass", platforms: [], level };
+  if ((await env.BOT_DATA.get(`aswhite:${userId}`)) === "1") {
+    return { action: "pass", platforms: [], level };
+  }
+  const [cas, lols, gky] = await Promise.all([
+    checkPlatform(userId, "cas", env),
+    checkPlatform(userId, "lols", env),
+    checkPlatform(userId, "gky", env)
+  ]);
+  const platforms = [];
+  if (cas === true) platforms.push("Combot CAS");
+  if (lols === true) platforms.push("LOLS");
+  if (gky === true) platforms.push("神膠 GKY");
+  if (platforms.length === 0) return { action: "pass", platforms, level };
+  if (level === "loose" && platforms.length < 2) {
+    return { action: "warn", platforms, level };
+  }
+  return { action: "ban", platforms, level };
+}
+
+// 申诉记录读写：D1 优先，KV 托底。
+// status: pending（已提交待审核）/ approved / rejected；无记录返回 null。
+async function getAppeal(userId, env) {
+  if (await ensureD1(env)) {
+    try {
+      const row = await env.BOT_DB.prepare(
+        "SELECT status, platforms, explanation, created_at FROM appeals WHERE user_id = ?"
+      ).bind(String(userId)).first();
+      return row ? {
+        status: row.status, platforms: row.platforms,
+        explanation: row.explanation, createdAt: Number(row.created_at)
+      } : null;
+    } catch (e) {
+      console.error("appeal D1 read failed:", e?.message || String(e));
+    }
+  }
+  try {
+    const raw = await env.BOT_DATA.get(`appeal:${userId}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveAppeal(userId, appeal, env) {
+  if (await ensureD1(env)) {
+    try {
+      await env.BOT_DB.prepare(
+        "INSERT INTO appeals (user_id, status, platforms, explanation, created_at, decided_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET " +
+        "status = excluded.status, platforms = excluded.platforms, " +
+        "explanation = excluded.explanation, decided_at = excluded.decided_at"
+      ).bind(String(userId), appeal.status, appeal.platforms || "",
+        appeal.explanation || "", appeal.createdAt || Date.now(),
+        appeal.decidedAt || null).run();
+      return;
+    } catch (e) {
+      console.error("appeal D1 write failed:", e?.message || String(e));
+    }
+  }
+  await env.BOT_DATA.put(`appeal:${userId}`, JSON.stringify(appeal));
+}
+
+// 命中标记静默封禁：不建话题、管理群不提醒；通知用户原因并
+// 给一次申诉入口。申诉已用过（待审核/被驳回）则只回状态。
+async function antispamBan(message, platforms, env) {
+  const userId = String(message.from.id);
+  await saveProfile(message.from, env);
+  await banUser(userId, {
+    reason: `被反广告平台标记（${platforms.join("、")}）`,
+    text: message.text || message.caption || "",
+    source: "antispam"
+  }, env);
+  await env.BOT_DATA.delete(`vhold:${userId}`);
+  await sendAntispamBanNotice(message.chat.id, userId, platforms, env);
+}
+
+async function sendAntispamBanNotice(chatId, userId, platforms, env) {
+  const appeal = await getAppeal(userId, env);
+  if (appeal?.status === "pending") {
+    await tg("sendMessage", {
+      chat_id: chatId,
+      text: "你的解封申请已提交，正在等待管理员审核，结果会通知你。"
+    }, env);
+    return;
+  }
+  if (appeal?.status === "rejected") {
+    await tg("sendMessage", {
+      chat_id: chatId,
+      text: "你的解封申请未通过审核，封禁继续有效，无法再申请。"
+    }, env);
+    return;
+  }
+  const platformText = platforms && platforms.length
+    ? platforms.join("、")
+    : "反广告平台";
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text: [
+      "🚫 你已被封禁",
+      "",
+      `原因：你的账号被反广告平台（${platformText}）标记为广告/骚扰账号，系统已自动封禁，你的消息不会转发给管理员。`,
+      "",
+      "如果你认为这是误判，可以申请解封（只有一次机会）：先完成滑动验证，再提交解封说明，管理员审核后决定是否解除封禁。"
+    ].join("\n"),
+    reply_markup: {
+      inline_keyboard: [[{ text: "📝 申请解封", callback_data: "appeal:start" }]]
+    }
+  }, env);
+}
+
+// 屏蔽词预设组（分组参考 rose-panel-bot 的预设，MIT）：
+// 在 /antispam 面板里按组勾选启用/停用，启用把整组词加入
+// 屏蔽词表，停用把整组词移出；组内词全在表里视为已启用。
+const KEYWORD_PRESET_GROUPS = [
+  { id: "crypto", label: "💰 币圈投资",
+    keywords: ["USDT", "USDT返利", "稳赚不赔", "带单", "合约喊单", "空投领取"] },
+  { id: "tg_ads", label: "📣 TG 群发广告",
+    keywords: ["购买广告", "退订广告", "拉新活动", "流量价格", "协议号", "代发广告"] },
+  { id: "gambling", label: "🎰 博彩",
+    keywords: ["菠菜", "博彩", "彩票计划", "百家乐", "充值返水"] },
+  { id: "parttime", label: "💼 兼职刷单",
+    keywords: ["日结兼职", "刷单", "点赞赚钱", "手机兼职", "宝妈兼职"] },
+  { id: "promo", label: "📢 引流推广",
+    keywords: ["加微信领取", "免费送粉", "互粉", "涨粉"] },
+  { id: "adult", label: "🔞 色情",
+    keywords: ["约炮", "同城约", "福利视频", "裸聊"] },
+  { id: "english", label: "🌐 英文广告",
+    keywords: ["earn money fast", "crypto signal", "investment opportunity", "forex signal"] }
+];
+
+function keywordGroupEnabled(group, words) {
+  const lower = new Set(words.map(word => String(word).toLowerCase()));
+  return group.keywords.every(word => lower.has(word.toLowerCase()));
+}
+
+// /antispam 面板：拦截强度档位 + 平台/存储状态 + 屏蔽词预设组勾选。
+async function buildAntispamPanel(env) {
+  const level = await getAntispamLevel(env);
+  const words = await getWords(env);
+  const lines = [
+    "🛡 反广告平台拦截",
+    "",
+    `当前强度：${antispamLevelLabel(level)}`,
+    "LOLS：免密钥，已启用" + (env.CAS_API_KEY ? "" : "（托底）"),
+    "神膠 GKY：公开查询页，已启用",
+    `Combot CAS：${env.CAS_API_KEY ? "已配置密钥，已启用" : "未配置密钥（CAS_API_KEY），未启用"}`,
+    `数据存储：${env.BOT_DB ? "D1 数据库" : "KV（未绑 D1 时自动托底）"}`,
+    "",
+    ...ANTISPAM_LEVELS.map(item =>
+      `${item.key === level ? "✅" : "▫️"} ${item.label}：${item.desc}`),
+    "",
+    `📚 屏蔽词预设组（当前词表共 ${words.length} 个，点按钮勾选启用/停用）：`
+  ];
+  const buttons = ANTISPAM_LEVELS.map(item => [{
+    text: `${item.key === level ? "✅ " : ""}${item.label}`,
+    callback_data: `antispam:${item.key}`
+  }]);
+  for (let i = 0; i < KEYWORD_PRESET_GROUPS.length; i += 2) {
+    buttons.push(KEYWORD_PRESET_GROUPS.slice(i, i + 2).map(group => ({
+      text: `${keywordGroupEnabled(group, words) ? "✅" : "▫️"} ${group.label}`,
+      callback_data: `kwgroup:${group.id}`
+    })));
+  }
+  return { text: lines.join("\n"), replyMarkup: { inline_keyboard: buttons } };
+}
+
+// 表情回应同步：一方在原消息上点/取消表情，另一侧副本同步。
+// 回应显示为机器人点的（Bot API 限制）；付费回应不同步，
+// 自定义表情点不了时退回只同步普通表情，仍失败就静默跳过。
+async function handleMessageReaction(reaction, env) {
+  try {
+    if (!reaction || reaction.user?.is_bot) return;
+    const chatId = reaction.chat?.id;
+    const messageId = reaction.message_id;
+    if (!chatId || !messageId) return;
+    const target = await resolveReplyTarget(env, chatId, messageId);
+    if (!target) return;
+    const reactions = (reaction.new_reaction || [])
+      .filter(item => item && (item.type === "emoji" || item.type === "custom_emoji"))
+      .map(item => item.type === "emoji"
+        ? { type: "emoji", emoji: item.emoji }
+        : { type: "custom_emoji", custom_emoji_id: item.custom_emoji_id });
+    try {
+      await tg("setMessageReaction", {
+        chat_id: target.c, message_id: target.m, reaction: reactions, is_big: false
+      }, env);
+    } catch {
+      const standardOnly = reactions.filter(item => item.type === "emoji");
+      if (standardOnly.length !== reactions.length) {
+        await tg("setMessageReaction", {
+          chat_id: target.c, message_id: target.m, reaction: standardOnly, is_big: false
+        }, env).catch(() => {});
+      }
+    }
+  } catch (e) {
+    console.error("reaction sync failed:", e?.message || String(e));
   }
 }
 
@@ -1738,6 +2155,145 @@ async function handleCallbackQuery(query, env, ctx) {
     }
     return;
   }
+  if (data.startsWith("antispam:")) {
+    if (!chat || chat.id !== adminChatId(env) ||
+        !(await isGroupAdmin({ from: query.from }, env))) {
+      await answer("只有管理群管理员可以调整拦截强度。");
+      return;
+    }
+    const level = data.slice("antispam:".length);
+    if (!ANTISPAM_LEVELS.some(item => item.key === level)) {
+      await answer();
+      return;
+    }
+    await env.BOT_DATA.put("config:antispam_level", level);
+    await answer(`拦截强度已切换为：${antispamLevelLabel(level)}`);
+    const panel = await buildAntispamPanel(env);
+    if (messageId) {
+      try {
+        await tg("editMessageText", {
+          chat_id: chat.id, message_id: messageId,
+          text: panel.text, reply_markup: panel.replyMarkup
+        }, env);
+      } catch (e) {
+        console.error("antispam panel edit failed:", e?.message || String(e));
+      }
+    }
+    return;
+  }
+  if (data.startsWith("kwgroup:")) {
+    if (!chat || chat.id !== adminChatId(env) ||
+        !(await isGroupAdmin({ from: query.from }, env))) {
+      await answer("只有管理群管理员可以调整屏蔽词预设。");
+      return;
+    }
+    const group = KEYWORD_PRESET_GROUPS.find(
+      item => item.id === data.slice("kwgroup:".length));
+    if (!group) {
+      await answer();
+      return;
+    }
+    const words = await getWords(env);
+    let next;
+    let toast;
+    if (keywordGroupEnabled(group, words)) {
+      const remove = new Set(group.keywords.map(word => word.toLowerCase()));
+      next = words.filter(word => !remove.has(String(word).toLowerCase()));
+      toast = `已停用「${group.label}」，移出 ${words.length - next.length} 个词`;
+    } else {
+      const existing = new Set(words.map(word => String(word).toLowerCase()));
+      const added = group.keywords.filter(word => !existing.has(word.toLowerCase()));
+      next = [...words, ...added];
+      toast = `已启用「${group.label}」，加入 ${added.length} 个词`;
+    }
+    await env.BOT_DATA.put("config:blocked_words", JSON.stringify(next));
+    await answer(toast);
+    const panel = await buildAntispamPanel(env);
+    if (messageId) {
+      try {
+        await tg("editMessageText", {
+          chat_id: chat.id, message_id: messageId,
+          text: panel.text, reply_markup: panel.replyMarkup
+        }, env);
+      } catch (e) {
+        console.error("kwgroup panel edit failed:", e?.message || String(e));
+      }
+    }
+    return;
+  }
+  if (data === "appeal:start") {
+    if (!chat || chat.type !== "private") {
+      await answer();
+      return;
+    }
+    const info = await getBanInfo(userId, env);
+    if (!(await isBanned(userId, env)) || info?.source !== "antispam") {
+      await answer("你当前没有可申诉的封禁。");
+      return;
+    }
+    const appeal = await getAppeal(userId, env);
+    if (appeal?.status === "pending") {
+      await answer("解封申请已提交，等待管理员审核。");
+      return;
+    }
+    if (appeal?.status === "rejected") {
+      await answer("解封申请未通过，无法再申请。");
+      return;
+    }
+    await env.BOT_DATA.put(`appeal_state:${userId}`, "await_slider",
+      { expirationTtl: 3600 });
+    await answer();
+    await tg("sendMessage", {
+      chat_id: chat.id,
+      text: "申请解封前请先完成滑动验证，验证通过后按提示提交解封说明。",
+      reply_markup: selfOrigin ? {
+        inline_keyboard: [[
+          { text: "🧩 滑动验证", web_app: { url: `${selfOrigin}/verify` } }
+        ]]
+      } : undefined
+    }, env);
+    return;
+  }
+  if (data.startsWith("appeal:ok:") || data.startsWith("appeal:no:")) {
+    if (!chat || chat.id !== adminChatId(env) ||
+        !(await isGroupAdmin({ from: query.from }, env))) {
+      await answer("只有管理群管理员可以审核解封申请。");
+      return;
+    }
+    const approved = data.startsWith("appeal:ok:");
+    const targetId = data.slice("appeal:ok:".length);
+    const appeal = await getAppeal(targetId, env);
+    if (!appeal || appeal.status !== "pending") {
+      await answer("这条申请已处理或不存在。");
+      return;
+    }
+    appeal.status = approved ? "approved" : "rejected";
+    appeal.decidedAt = Date.now();
+    await saveAppeal(targetId, appeal, env);
+    await env.BOT_DATA.delete(`appeal_state:${targetId}`);
+    if (approved) await unbanUser(targetId, env);
+    await answer(approved ? "已通过解封。" : "已驳回，继续封禁。");
+    if (messageId && query.message?.text) {
+      try {
+        await tg("editMessageText", {
+          chat_id: chat.id, message_id: messageId,
+          text: query.message.text +
+            `\n\n${approved ? "✅ 已通过解封" : "❌ 未通过，继续封禁"}（审核人：${displayName(query.from)}）`
+        }, env);
+      } catch (e) {
+        console.error("appeal card edit failed:", e?.message || String(e));
+      }
+    }
+    try {
+      await tg("sendMessage", {
+        chat_id: Number(targetId),
+        text: approved
+          ? "✅ 你的解封申请已通过，封禁已解除，现在可以直接发消息联系管理员。"
+          : "❌ 你的解封申请未通过审核，封禁继续有效，无法再申请。"
+      }, env);
+    } catch {}
+    return;
+  }
   if (!userId || !chat || chat.type !== "private") {
     await answer();
     return;
@@ -1830,7 +2386,11 @@ async function handleVerifyChallenge(request, env) {
   if (!user) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
   const userId = String(user.id);
   if (await isBanned(userId, env)) {
-    return Response.json({ ok: false, error: "banned" }, { status: 403 });
+    // 反广告申诉人就是被封状态，滑动验证是申诉前置步骤，放行拿题。
+    const appealState = await env.BOT_DATA.get(`appeal_state:${userId}`);
+    if (appealState !== "await_slider") {
+      return Response.json({ ok: false, error: "banned" }, { status: 403 });
+    }
   }
   const cooldownUntil = Number((await env.BOT_DATA.get(`vcool:${userId}`)) || 0);
   if (Date.now() < cooldownUntil) {
@@ -1908,6 +2468,19 @@ async function handleVerifySubmit(request, env, ctx) {
   }
   await env.BOT_DATA.delete(`vchal:${nonce}`);
   await env.BOT_DATA.delete(`vchal_user:${userId}`);
+  // 申诉滑动验证通过：推进到提交说明一步，不走普通验证收尾
+  // （普通收尾对封禁用户只会回一句无法发送）。
+  if ((await env.BOT_DATA.get(`appeal_state:${userId}`)) === "await_slider") {
+    await env.BOT_DATA.put(`appeal_state:${userId}`, "await_text",
+      { expirationTtl: 3600 });
+    await env.BOT_DATA.put(`verified:${userId}`, "1");
+    await deleteVerifyPrompts(userId, env);
+    await tg("sendMessage", {
+      chat_id: Number(userId),
+      text: "✅ 滑动验证通过。请直接发送你的解封说明（一条文字消息即可），说明会转发给管理员审核，通过后解除封禁。"
+    }, env);
+    return Response.json({ ok: true });
+  }
   await completeVerification(userId, env, ctx);
   return Response.json({ ok: true });
 }
@@ -2030,6 +2603,28 @@ async function processUserMessage(message, env, opts = {}) {
   threadId = forward.threadId;
   const copied = forward.result;
 
+  // 宽松档单平台标记提醒（只提醒不封禁），发一次就清标记。
+  const warnRaw = await env.BOT_DATA.get(`aswarn:${userId}`);
+  if (warnRaw) {
+    await env.BOT_DATA.delete(`aswarn:${userId}`);
+    let warnPlatforms = [];
+    try { warnPlatforms = JSON.parse(warnRaw); } catch {}
+    try {
+      await tg("sendMessage", {
+        chat_id: adminId,
+        message_thread_id: threadId,
+        text: [
+          "⚠️ 反广告平台标记提醒（宽松档，未封禁）",
+          `标记平台：${warnPlatforms.join("、") || "反广告平台"}`,
+          `用户 ID：${userId}`,
+          "如确认是广告号，可 /ban 封禁；调强度发 /antispam。"
+        ].join("\n")
+      }, env);
+    } catch (e) {
+      console.error("antispam warn notice failed:", e?.message || String(e));
+    }
+  }
+
   // 记录原消息与话题副本的对应关系，供编辑同步查找（见 handleEditedMessage）。
   await linkMessages(env, message.chat.id, message.message_id, adminId, copied?.message_id);
 
@@ -2112,12 +2707,85 @@ async function handleMessage(message, env, ctx) {
     return;
   }
 
+  // 解封申诉说明捕获：滑动验证已通过、正在等说明时，
+  // 用户发的文字就是申诉说明，转发管理群等管理员按钮审核。
+  if (message.text &&
+      (await env.BOT_DATA.get(`appeal_state:${userId}`)) === "await_text") {
+    const explanation = message.text.trim().slice(0, 1000);
+    const info = await getBanInfo(userId, env);
+    const platforms = (info?.reason || "").match(/（(.+)）/)?.[1] || "";
+    await saveAppeal(userId, {
+      status: "pending", platforms, explanation, createdAt: Date.now()
+    }, env);
+    await env.BOT_DATA.delete(`appeal_state:${userId}`);
+    await saveProfile(message.from, env);
+    await tg("sendMessage", {
+      chat_id: adminId,
+      text: [
+        "📝 解封申请（反广告平台标记）",
+        `昵称：${displayName(message.from)}`,
+        `用户名：${message.from.username ? "@" + message.from.username : "未设置"}`,
+        `用户 ID：${userId}`,
+        `标记平台：${platforms || "反广告平台"}`,
+        `封禁时间：${info ? formatBanTime(info.time) : "无记录"}`,
+        "",
+        "解封说明：",
+        explanation
+      ].join("\n"),
+      reply_markup: {
+        inline_keyboard: [[
+          { text: "✅ 通过解封", callback_data: `appeal:ok:${userId}` },
+          { text: "❌ 不通过", callback_data: `appeal:no:${userId}` }
+        ]]
+      }
+    }, env);
+    await tg("sendMessage", {
+      chat_id: message.chat.id,
+      text: "📨 解封说明已提交给管理员审核，结果会通知你。审核期间封禁继续有效。"
+    }, env);
+    return;
+  }
+
   if (await isBanned(userId, env)) {
+    const info = await getBanInfo(userId, env);
+    if (info?.source === "antispam") {
+      // 反广告封禁：回原因 + 申诉入口，10 分钟内不重复发。
+      const last = Number((await env.BOT_DATA.get(`asnotice:${userId}`)) || 0);
+      if (Date.now() - last >= 10 * 60 * 1000) {
+        await env.BOT_DATA.put(`asnotice:${userId}`, String(Date.now()),
+          { expirationTtl: 3600 });
+        const platforms = (info.reason || "").match(/（(.+)）/)?.[1]
+          ?.split("、") || [];
+        await sendAntispamBanNotice(message.chat.id, userId, platforms, env);
+      }
+      return;
+    }
     await tg("sendMessage", {
       chat_id: message.chat.id,
       text: "你目前无法向此机器人发送消息。"
     }, env);
     return;
+  }
+
+  // 反广告平台检查：宽松/标准只查未验证的新用户（首次联系），
+  // 严格连已验证老用户也查（结果有缓存，不会每条都问平台）。
+  let verifiedKnown = null;
+  {
+    const level = await getAntispamLevel(env);
+    if (level !== "off") {
+      verifiedKnown = await isVerified(userId, env);
+    }
+    if (level !== "off" && (level === "strict" || !verifiedKnown)) {
+      const verdict = await evaluateAntispam(userId, env);
+      if (verdict.action === "ban") {
+        await antispamBan(message, verdict.platforms, env);
+        return;
+      }
+      if (verdict.action === "warn") {
+        await env.BOT_DATA.put(`aswarn:${userId}`,
+          JSON.stringify(verdict.platforms), { expirationTtl: 86400 });
+      }
+    }
   }
 
   // 刷屏禁言中：消息静默丢弃（不转发、不回复，避免越回越刷）。
@@ -2127,7 +2795,7 @@ async function handleMessage(message, env, ctx) {
 
   // 真人验证闸门：未验证（新老用户一视同仁）的消息先扣下，只发验证
   // 提示；通过验证后由回放逻辑走 processUserMessage 补转发。
-  if (!(await isVerified(userId, env))) {
+  if (!(verifiedKnown ?? await isVerified(userId, env))) {
     await holdMessage(message, env);
     await sendVerifyPrompt(message, env);
     return;
@@ -2240,7 +2908,7 @@ async function handleAdminCommand(message, text, env) {
   const knownCommands = new Set([
     "/start", "/help", "/ping", "/stats", "/setmenu",
     "/ban", "/unban", "/banned",
-    "/silent_ban_on", "/silent_ban_off",
+    "/silent_ban_on", "/silent_ban_off", "/antispam",
     "/addword", "/delword", "/words",
     "/filter_on", "/filter_off",
     "/spam_set", "/spam_on",
@@ -2307,13 +2975,14 @@ async function handleAdminCommand(message, text, env) {
       return total;
     };
 
-    const [userCount, banCount, words, filterEnabled, silentBanEnabled, spam] = await Promise.all([
+    const [userCount, banCount, words, filterEnabled, silentBanEnabled, spam, antispamLevel] = await Promise.all([
       countKeys("profile:"),
       countKeys("ban:"),
       getWords(env),
       getFilterEnabled(env),
       getSilentBanEnabled(env),
-      getSpamConfig(env)
+      getSpamConfig(env),
+      getAntispamLevel(env)
     ]);
 
     // 标签统一 4 个字，冒号自然对齐，不用空格补位。
@@ -2324,6 +2993,7 @@ async function handleAdminCommand(message, text, env) {
       `屏蔽词数：${words.length} 个`,
       `关键过滤：${filterEnabled ? "开启" : "关闭"}`,
       `静默封禁：${silentBanEnabled ? "开启" : "关闭"}`,
+      `广告拦截：${antispamLevelLabel(antispamLevel)}（${env.CAS_API_KEY ? "CAS+LOLS+神膠" : "LOLS+神膠"}）`,
       `刷屏禁言：${spam.enabled ? `开启（${formatDuration(spam.windowMs)}内 ${spam.threshold} 条，禁言 ${spam.muteMs > 0 ? formatDuration(spam.muteMs) : "永久"}）` : "关闭"}`
     ].join("\n"));
     return true;
@@ -2435,6 +3105,12 @@ async function handleAdminCommand(message, text, env) {
   if (command === "/silent_ban_off") {
     await setSilentBanEnabled(false, env);
     await reply("🔔 静默封禁已关闭：自动封禁时会在话题里提醒。");
+    return true;
+  }
+
+  if (command === "/antispam") {
+    const panel = await buildAntispamPanel(env);
+    await reply(panel.text, panel.replyMarkup);
     return true;
   }
 
