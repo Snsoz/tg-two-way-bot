@@ -65,7 +65,22 @@
 4. 在群里随便发一条消息。
 5. 打开 [@userinfobot](https://t.me/userinfobot) 点击下方菜单选择My Forum然后选择管理群即可获取ID
 
-### 4. 部署 Cloudflare Worker
+### 4. 方式一：Fork 一键同步部署（推荐）
+
+推荐用 Fork 部署：以后本仓库更新，你在 GitHub 点一下 Sync fork，Cloudflare 自动重新部署，不用手动复制代码。
+
+1. 在 GitHub 上 Fork 本仓库到你自己的账号。
+2. 在 Cloudflare 后台建好 KV 命名空间（**Workers & Pages** → **KV** → **Create a namespace**，名字随便起）和可选的 D1 数据库（**Workers & Pages** → **D1 SQL Database** → **Create**，比如 `tgbot-antispam`），记下它们的 ID。
+3. 在你 Fork 的仓库里编辑 `wrangler.toml`，把三处占位值改成你自己的：`ADMIN_CHAT_ID`（管理群 ID）、KV 的 `id`、D1 的 `database_name` 和 `database_id`（不用 D1 就删掉那一段）。
+4. Cloudflare 后台 → **Workers & Pages** → **Create** → 选择连接 Git 仓库（Import a repository），授权 GitHub 后选你 Fork 的仓库，构建设置保持默认（部署命令 `npx wrangler deploy`），点部署。
+5. 部署后到 Worker → **Settings** → **Variables** 添加密钥：`BOT_TOKEN`、`WEBHOOK_SECRET`，以及可选的 `CAS_API_KEY`（获取路径：打开 [combot.org](https://combot.org) 用 Telegram 登录 → 右上角齿轮「设置」→「开发者」→ 复制「API 密钥」）。密钥不要写进 `wrangler.toml`。
+6. 继续下面第 5 步设置 webhook、第 6 步注册菜单。
+
+以后本仓库更新时，在 GitHub 打开你 Fork 的仓库点 **Sync fork**，Cloudflare 会自动拉取新代码重新部署，密钥和绑定都不受影响。如果同步时提示 `wrangler.toml` 冲突，保留你自己填的那份值即可。
+
+### 4.5 方式二：手动粘贴部署
+
+不想 Fork 的话也可以手动部署，更新时需要重新复制一遍 `worker.js` 粘贴部署：
 
 1. 登录 Cloudflare Dashboard → **Workers & Pages** → **Create** → 选 **Worker**，起个名字（比如 `tgbot`），点 **Deploy**。
 2. 点 **Edit code**，把本仓库的 `worker.js` 全部内容粘贴进去，点 **Deploy**。
@@ -78,6 +93,22 @@
    - `CAS_API_KEY`（密钥，可选）：Combot CAS 反广告平台的密钥，获取路径：打开 [combot.org](https://combot.org) 用 Telegram 登录 → 点右上角齿轮「设置」→「开发者」（您的 Combot API 密钥）→ 复制「API 密钥」，填你自己的；不填则反广告只用免密钥的 LOLS + 神膠 GKY。
    - 点 **Deploy** 保存。
 6. （可选但推荐）绑定 D1：左侧 **Workers & Pages** → **D1 SQL Database** → **Create** 建一个数据库（名字随便起，比如 `tgbot-antispam`），再回 Worker → **Settings** → **Variables** → **D1 Database Bindings** → **Add binding**，变量名填 `BOT_DB`，选刚建的数据库，点 **Deploy**。不绑也能用（自动退回 KV）。
+
+### 4.6 方式三：AI 部署（把提示词发给 AI，让它带你部署）
+
+不想自己看教程的话，把下面这段提示词整段复制，发给能操作浏览器或终端的 AI 助手（比如 Muse、ChatGPT、Claude），它会照着本仓库的说明一步步带你部署完：
+
+```text
+请帮我部署这个 Telegram 双向客服机器人：https://github.com/ziixiix/tg-two-way-bot
+先通读仓库的 README.md，再开始动手。要求：
+1. 优先用 Fork 一键同步部署（方式一）：Fork 仓库、改 wrangler.toml 里的占位值、Cloudflare 连接 Git 仓库自动构建，以后我点 Sync fork 就能更新。
+2. 一步一步来，每步告诉我你在做什么、需要我提供什么。需要我准备的东西提前列清单：Telegram 机器人 token（@BotFather 创建）、开启话题的管理群 ID、Cloudflare 账号。
+3. 密钥（BOT_TOKEN、WEBHOOK_SECRET、CAS_API_KEY）只填进 Cloudflare 后台的 Secret，不要写进任何文件、不要提交到 Git；能让我自己在后台粘贴的，就让我自己填，你只告诉我填在哪。
+4. 部署完帮我设置 webhook、注册命令菜单，最后打开 Worker 地址验证显示 "Telegram two-way bot is running"，并让我用另一个账号给机器人发条消息实测话题转发。
+5. 中途报错先自己排查，解决不了再把报错原文和你的判断告诉我。
+```
+
+注意：机器人 token 等于机器人的全部权限，不要把 token 发到公开群聊或陌生网站；让 AI 部署时也优先自己在 Cloudflare 后台填密钥（提示词里已经这样要求了）。
 
 ### 5. 设置 webhook
 
@@ -100,6 +131,22 @@ https://api.telegram.org/bot你的BOT_TOKEN/setWebhook?url=你的WORKER_URL&secr
 1. 打开 `https://<你的Worker地址>/`，应该看到 `Telegram two-way bot is running`。
 2. 用另一个账号（或让朋友）给机器人私聊发一条消息：对方会先收到真人验证（点「🧩 滑动验证」拖滑块，或点「🧮 答题验证」在聊天里答一道算术题），通过后管理群里多出一个以对方名字命名的话题，里面有他的资料卡片和这条消息。验证只做一次，之后直接聊天。
 3. 在话题里回复一句，对方应该能收到。
+
+## 老用户升级
+
+已经部署在用的，按你的部署方式升级，数据（用户资料、话题对应、封禁名单、屏蔽词、验证状态）都存在你自己的 KV 里，升级不会丢：
+
+**手动粘贴部署的**：把新版 `worker.js` 全部复制，粘贴到 Worker 的 Edit code 里重新 Deploy 就行。原有绑定和密钥不用动。可选新增两样：想启用 CAS 就在后台 Variables 里加 `CAS_API_KEY` 密钥；想让反广告缓存走 D1 就建一个 D1 数据库并以 `BOT_DB` 绑定（不绑自动退回 KV，功能一样）。
+
+**Fork 部署的**：在 GitHub 打开你的 Fork 点 **Sync fork**，Cloudflare 自动重新部署。同步提示 `wrangler.toml` 冲突时，保留你自己填的那份值。
+
+**想从手动切换到 Fork**（以后一键同步）：Fork 本仓库，把 `wrangler.toml` 里的占位值填成你现有的 `ADMIN_CHAT_ID`、KV 命名空间 ID（和 D1 ID），然后在 Cloudflare 打开你现有的 Worker → **Settings** → **Build** 连接你 Fork 的仓库。连的是同一个 Worker，地址和 webhook 都不变，之后点 Sync fork 就能更新。
+
+升级后注意三点：
+
+- 命令菜单和 webhook 订阅（新增的表情回应事件）会在第一次收到消息时自动刷新，不用手动跑 `/setmenu` 或重设 webhook。
+- 反广告拦截默认开启（标准档），不想用在管理群发 `/antispam` 调低或关闭；屏蔽词预设组默认不启用，你现有的词表不会被默认词覆盖。
+- 万一新版有问题，Cloudflare 后台 Worker → **Deployments** 里可以一键回滚到上一版；手动部署的也可以把旧 `worker.js` 重新粘贴回去。
 
 ## 常用命令
 
