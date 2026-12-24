@@ -55,6 +55,9 @@
  *
  * 用户主页链接：新用户会话卡片与资料更新卡片带「👤 查看用户主页」
  * 按钮（tg://user?id=<用户ID>），没有 @用户名的用户也能点开主页。
+ * 新建话题资料卡发送后会清掉该话题的自动置顶；管理员可自行置顶。
+ * 机器人简介「关于」、开始前说明和 /start 回复可在管理群用
+ * /setabout、/setdescription、/setwelcome 修改，配置保存在 BOT_DATA。
  *
  * 私聊真人验证：未验证用户（新老一视同仁）私聊时消息先扣下，机器人
  * 发带两个并排按钮的提示：「🧮 答题验证」与「🧩 滑动验证」；答题按钮
@@ -93,6 +96,17 @@ const USER_HELP_TEXT = [
   "你好！请直接发送文字、图片、视频或文件，管理员收到后会尽快回复。",
 ].join("\n");
 
+const BOT_TEXT_DEFAULTS = Object.freeze({
+  about: "直接发消息联系管理员。",
+  description: USER_HELP_TEXT,
+  welcome: USER_HELP_TEXT
+});
+
+async function getBotText(name, env) {
+  const stored = await env.BOT_DATA.get(`bot_text:${name}`);
+  return stored === null ? BOT_TEXT_DEFAULTS[name] : stored;
+}
+
 const ADMIN_HELP_TEXT = [
   "机器人管理指令：",
   "",
@@ -117,6 +131,10 @@ const ADMIN_HELP_TEXT = [
   "/help - 查看所有指令",
   "/ping - 检查状态",
   "/setmenu - 刷新菜单",
+  "/bottexts - 查看简介和欢迎语",
+  "/setabout 文字 - 修改简介“关于”",
+  "/setdescription 文字 - 修改开始前显示的说明",
+  "/setwelcome 文字 - 修改 /start 回复",
   "",
   "时间单位支持s、m、h、d，例如 1m、10m、1h。",
 ].join("\n");
@@ -143,6 +161,10 @@ const ADMIN_COMMANDS = [
   { command: "spam_on", description: "开启刷屏禁言" },
   { command: "spam_off", description: "关闭刷屏禁言" },
   { command: "help", description: "查看所有指令" },
+  { command: "bottexts", description: "查看机器人简介和欢迎语" },
+  { command: "setabout", description: "修改机器人简介关于文字" },
+  { command: "setdescription", description: "修改开始前显示的说明" },
+  { command: "setwelcome", description: "修改 /start 自动回复" },
   { command: "ping", description: "检查状态" },
   { command: "setmenu", description: "刷新菜单" }
 ];
@@ -155,7 +177,7 @@ const ADMIN_COMMAND_NAMES = new Set([
 
 // 命令菜单版本号：改动 USER_COMMANDS / ADMIN_COMMANDS 后改这个值，
 // Worker 下次冷启动时自动重新注册菜单，不用手动跑 /setmenu。
-const MENU_VERSION = "2026-12-24-antispam2-quiz2-menuhidden";
+const MENU_VERSION = "2026-12-24-antispam2-quiz2-menuhidden-bottexts";
 
 async function ensureMenuRegistered(env) {
   try {
@@ -178,8 +200,12 @@ async function registerCommands(env) {
   await tg("deleteMyCommands", { scope: { type: "chat", chat_id: adminId } }, env);
   await tg("setMyCommands", { commands: ADMIN_COMMANDS, scope: { type: "chat_administrators", chat_id: adminId } }, env);
   // 机器人说明一律用简体中文。
-  await tg("setMyShortDescription", { short_description: "直接发消息联系管理员。" }, env);
-  await tg("setMyDescription", { description: USER_HELP_TEXT }, env);
+  const [about, description] = await Promise.all([
+    getBotText("about", env),
+    getBotText("description", env)
+  ]);
+  await tg("setMyShortDescription", { short_description: about }, env);
+  await tg("setMyDescription", { description }, env);
   return { userCommands: USER_COMMANDS.length, adminCommands: ADMIN_COMMANDS.length };
 }
 
@@ -496,7 +522,8 @@ async function getTopicForUser(userId, user, env) {
 // 话题资料卡：发送失败绝不能中断建话题/转发主流程（2026-11-30 实测：
 // 新用户验证通过后集中补转发时，发卡撞上临时故障会让整个话题永久
 // 缺卡，后续消息又都正常转发，管理员还以为功能坏了）。失败重试一次，
-// 再失败只记日志——消息转发优先，卡片只是锦上添花。
+// 再失败只记日志——消息转发优先，卡片只是锦上添花。发卡后清空这个
+// 新话题的置顶列表，管理员可自行决定是否置顶。
 // 返回值：成功为 { ok: true }；两次都失败为 { ok: false, missing }，
 // missing 表示最后一次失败属于 thread not found 类错误（话题不存在
 // 或刚建好不可写），建话题方据此判断要不要当场重建话题。
@@ -510,6 +537,14 @@ async function sendTopicInfoCard(userId, info, env, threadId) {
         text: info,
         reply_markup: profileButton(userId)
       }, env);
+      try {
+        await tg("unpinAllForumTopicMessages", {
+          chat_id: adminChatId(env),
+          message_thread_id: threadId
+        }, env);
+      } catch (e) {
+        console.error("new topic auto-unpin failed", userId, e && e.message);
+      }
       return { ok: true };
     } catch (e) {
       lastError = e;
@@ -2720,7 +2755,7 @@ async function handleMessage(message, env, ctx) {
       }
       await tg("sendMessage", {
         chat_id: message.chat.id,
-        text: USER_HELP_TEXT
+        text: await getBotText("welcome", env)
       }, env);
       return;
     }
@@ -2732,7 +2767,7 @@ async function handleMessage(message, env, ctx) {
     if (ADMIN_COMMAND_NAMES.has(privateCommand)) {
       await tg("sendMessage", {
         chat_id: message.chat.id,
-        text: USER_HELP_TEXT
+        text: await getBotText("welcome", env)
       }, env);
       return;
     }
@@ -2959,9 +2994,11 @@ async function handleAdminCommand(message, text, env) {
   const parts = text.trim().split(/\s+/);
   const command = parts[0].split("@")[0].toLowerCase();
   const arg = parts.slice(1).join(" ");
+  const commandArgs = text.slice(text.indexOf(parts[0]) + parts[0].length);
 
   const knownCommands = new Set([
     "/start", "/help", "/ping", "/stats", "/setmenu",
+    "/bottexts", "/setabout", "/setdescription", "/setwelcome",
     "/ban", "/unban", "/banned",
     "/silent_ban_on", "/silent_ban_off", "/antispam",
     "/addword", "/delword", "/words",
@@ -3002,6 +3039,76 @@ async function handleAdminCommand(message, text, env) {
 
   if (command === "/ping") {
     await reply("pong：机器人运行正常。");
+    return true;
+  }
+
+  if (command === "/bottexts") {
+    const [about, description, welcome] = await Promise.all([
+      getBotText("about", env),
+      getBotText("description", env),
+      getBotText("welcome", env)
+    ]);
+    const show = value => value || "（空）";
+    const welcomeChars = [...welcome];
+    const welcomeShown = welcomeChars.length > 3000
+      ? `${welcomeChars.slice(0, 3000).join("")}…（内容较长，已截断）`
+      : show(welcome);
+    await reply([
+      "📝 机器人文字设置",
+      "",
+      `简介「关于」（最多 120 字）：\n${show(about)}`,
+      "",
+      `开始前显示的说明（最多 512 字）：\n${show(description)}`,
+      "",
+      `用户发送 /start 后的回复（最多 4096 字）：\n${welcomeShown}`,
+      "",
+      "修改命令：/setabout 文字、/setdescription 文字、/setwelcome 文字"
+    ].join("\n"));
+    return true;
+  }
+
+  const textSettings = {
+    "/setabout": {
+      name: "about", label: "简介「关于」", limit: 120,
+      telegramMethod: "setMyShortDescription", telegramField: "short_description"
+    },
+    "/setdescription": {
+      name: "description", label: "开始前显示的说明", limit: 512,
+      telegramMethod: "setMyDescription", telegramField: "description"
+    },
+    "/setwelcome": {
+      name: "welcome", label: "用户发送 /start 后的回复", limit: 4096
+    }
+  };
+  const textSetting = textSettings[command];
+  if (textSetting) {
+    const value = commandArgs.replace(/^\s+/, "").replace(/\s+$/, "");
+    if (!value) {
+      await reply(`用法：${command} 要设置的文字\n当前最多 ${textSetting.limit} 个字符；可用 /bottexts 查看现有内容。`);
+      return true;
+    }
+    const length = [...value].length;
+    if (length > textSetting.limit) {
+      await reply(`${textSetting.label}太长：当前 ${length} 个字符，最多 ${textSetting.limit} 个。`);
+      return true;
+    }
+
+    const key = `bot_text:${textSetting.name}`;
+    const previous = await env.BOT_DATA.get(key);
+    await env.BOT_DATA.put(key, value);
+    try {
+      if (textSetting.telegramMethod) {
+        await tg(textSetting.telegramMethod, {
+          [textSetting.telegramField]: value
+        }, env);
+      }
+    } catch (e) {
+      if (previous === null) await env.BOT_DATA.delete(key);
+      else await env.BOT_DATA.put(key, previous);
+      await reply(`设置失败，原内容已保留：${e?.message || String(e)}`);
+      return true;
+    }
+    await reply(`✅ 已更新${textSetting.label}。可发 /bottexts 查看全部设置。`);
     return true;
   }
 
