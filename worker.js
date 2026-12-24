@@ -30,7 +30,7 @@
  *   默认关闭；先 /spam_set 设置规则，再 /spam_on 开启。
  *
  * 命令菜单（setMyCommands 分级注册）：
- *   普通用户（私聊/默认）只看到 /start；
+ *   普通用户不显示底部命令菜单，但仍可手动发送 /start；
  *   管理命令菜单使用 chat_administrators 作用域，仅管理群管理员可见。
  *   部署后在管理群发送 /setmenu，或访问 /setup?secret=<WEBHOOK_SECRET> 完成注册。
  *
@@ -56,10 +56,11 @@
  * 按钮（tg://user?id=<用户ID>），没有 @用户名的用户也能点开主页。
  *
  * 私聊真人验证：未验证用户（新老一视同仁）私聊时消息先扣下，机器人
- * 发带两个并排按钮的提示：「🧩 滑动验证」打开小程序验证页，只做
+ * 发带两个并排按钮的提示：「🧮 答题验证」与「🧩 滑动验证」；答题按钮
+ * 放在前面，滑动按钮放在后面。滑动验证打开小程序验证页，只做
  * 滑块拼图（图片由 Worker 本地按种子生成 PNG，缺口横坐标只存
- * 服务端）；「🧮 答题验证」直接在聊天里答一道三数加减题
- * （a ± b ± c = ?，答案在 0–20 内，正确答案只存服务端），全程在
+ * 服务端）；答题验证直接在聊天里答一道两个个位数的加减题
+ * （a ± b = ?，答案在 0–18 内，正确答案只存服务端），全程在
  * Telegram 内、不依赖外部网络（验证页在部分网络打不开时的路）。
  * 通过后永久免验证，扣下的消息自动补转发。BotFather 无需开启
  * Mini App，内联 web_app 按钮直接打开 Worker 的 /verify 页面。
@@ -119,10 +120,8 @@ const ADMIN_HELP_TEXT = [
   "时间单位支持s、m、h、d，例如 1m、10m、1h。",
 ].join("\n");
 
-// 普通用户可见的命令（私聊与默认菜单）：只有 /start，/help 已去掉。
-const USER_COMMANDS = [
-  { command: "start", description: "开始使用" }
-];
+// 普通用户仍可手动发送 /start，但不显示底部命令菜单。
+const USER_COMMANDS = [];
 
 // 管理命令全集：用于菜单注册、私聊侧拦截与命令识别。
 const ADMIN_COMMANDS = [
@@ -155,7 +154,7 @@ const ADMIN_COMMAND_NAMES = new Set([
 
 // 命令菜单版本号：改动 USER_COMMANDS / ADMIN_COMMANDS 后改这个值，
 // Worker 下次冷启动时自动重新注册菜单，不用手动跑 /setmenu。
-const MENU_VERSION = "2026-12-24-antispam2";
+const MENU_VERSION = "2026-12-24-antispam2-quiz2-menuhidden";
 
 async function ensureMenuRegistered(env) {
   try {
@@ -169,12 +168,13 @@ async function ensureMenuRegistered(env) {
 }
 
 // 分级注册命令菜单：管理员菜单使用 chat_administrators 作用域，
-// 只有管理群的创建者/管理员能看到；普通用户在任何位置只看到 /start。
+// 只有管理群的创建者/管理员能看到；普通用户不显示命令菜单，但仍可手动发送 /start。
 async function registerCommands(env) {
   const adminId = adminChatId(env);
-  await tg("setMyCommands", { commands: USER_COMMANDS, scope: { type: "default" } }, env);
-  await tg("setMyCommands", { commands: USER_COMMANDS, scope: { type: "all_private_chats" } }, env);
-  await tg("setMyCommands", { commands: USER_COMMANDS, scope: { type: "chat", chat_id: adminId } }, env);
+  // 清除默认、私聊和管理群普通成员的命令菜单；/start 仍由消息处理逻辑支持。
+  await tg("deleteMyCommands", { scope: { type: "default" } }, env);
+  await tg("deleteMyCommands", { scope: { type: "all_private_chats" } }, env);
+  await tg("deleteMyCommands", { scope: { type: "chat", chat_id: adminId } }, env);
   await tg("setMyCommands", { commands: ADMIN_COMMANDS, scope: { type: "chat_administrators", chat_id: adminId } }, env);
   // 机器人说明一律用简体中文。
   await tg("setMyShortDescription", { short_description: "直接发消息联系管理员。" }, env);
@@ -1693,10 +1693,10 @@ async function sendVerifyPrompt(message, env, force = false) {
   await env.BOT_DATA.put(`vprompt:${userId}`, String(now), { expirationTtl: 3600 });
   const keyboard = {
     inline_keyboard: [[
+      { text: "🧮 答题验证", callback_data: "vnet" },
       ...(selfOrigin
         ? [{ text: "🧩 滑动验证", web_app: { url: `${selfOrigin}/verify` } }]
-        : []),
-      { text: "🧮 答题验证", callback_data: "vnet" }
+        : [])
     ]]
   };
   // 发新提示前先删掉旧提示，聊天里只留最新一条验证消息。
@@ -1965,26 +1965,20 @@ async function encodePNG(width, height, rgba) {
 
 // ---------- 验证接口 ----------
 
-// ---------- 答题验证（三数加减，聊天内答题） ----------
-// 题目由服务端随机生成：a ± b ± c = ?（a 取 2–12，b、c 取 1–9，两个
-// 运算符随机、加法略多；中间结果与最终答案都必须 >= 0，最终答案
-// <= 20，不满足就重新生成）。正确答案只存服务端 vquiz:；4 个选项是
-// 答案加 3 个相近的干扰数（0–30 内、互不重复、顺序打乱）。答错换
+// ---------- 答题验证（两个个位数加减，聊天内答题） ----------
+// 题目由服务端随机生成：a ± b = ?（a、b 都是 1–9 的个位数；减法
+// 自动保证结果不为负）。正确答案只存服务端 vquiz:；4 个选项是
+// 答案加 3 个相近的干扰数（0–18 内、互不重复、顺序打乱）。答错换
 // 新题，答错 3 次与滑块共用 60 秒
 // 冷却（vcool:）；题目 5 分钟过期。
 function makeQuizQuestion() {
-  let a, b, c, op1, op2, mid, ans;
-  do {
-    a = 2 + Math.floor(Math.random() * 11); // 2..12
-    b = 1 + Math.floor(Math.random() * 9); // 1..9
-    c = 1 + Math.floor(Math.random() * 9); // 1..9
-    op1 = Math.random() < 0.6 ? 1 : -1;
-    op2 = Math.random() < 0.6 ? 1 : -1;
-    mid = a + op1 * b;
-    ans = mid + op2 * c;
-  } while (mid < 0 || ans < 0 || ans > 20);
+  let a = 1 + Math.floor(Math.random() * 9); // 1..9
+  let b = 1 + Math.floor(Math.random() * 9); // 1..9
+  const op = Math.random() < 0.5 ? 1 : -1;
+  if (op < 0 && a < b) [a, b] = [b, a];
+  const ans = a + op * b;
   const picked = new Set();
-  const offsets = [1, -1, 2, -2, 3, -3, 10, -10, 4, -4, 5, -5];
+  const offsets = [1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8, 9, -9];
   for (let i = offsets.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [offsets[i], offsets[j]] = [offsets[j], offsets[i]];
@@ -1992,10 +1986,10 @@ function makeQuizQuestion() {
   for (const off of offsets) {
     if (picked.size >= 3) break;
     const v = ans + off;
-    if (v >= 0 && v <= 30 && v !== ans) picked.add(v);
+    if (v >= 0 && v <= 18 && v !== ans) picked.add(v);
   }
-  // 偏移凑不齐 3 个时从 0..30 顺序补足（ans <= 20，必然补得齐）。
-  for (let v = 0; picked.size < 3 && v <= 30; v++) {
+  // 偏移凑不齐 3 个时从 0..18 顺序补足。
+  for (let v = 0; picked.size < 3 && v <= 18; v++) {
     if (v !== ans) picked.add(v);
   }
   const options = [String(ans), ...[...picked].map(String)];
@@ -2004,7 +1998,7 @@ function makeQuizQuestion() {
     [options[i], options[j]] = [options[j], options[i]];
   }
   return {
-    q: `${a} ${op1 > 0 ? "+" : "-"} ${b} ${op2 > 0 ? "+" : "-"} ${c} = ?`,
+    q: `${a} ${op > 0 ? "+" : "-"} ${b} = ?`,
     options,
     correct: options.indexOf(String(ans))
   };
@@ -2954,7 +2948,7 @@ async function handleAdminCommand(message, text, env) {
     const result = await registerCommands(env);
     await ensureWebhook(env);
     await reply(
-      `✅ 命令菜单已刷新\n管理员菜单（${result.adminCommands} 个命令）仅管理群管理员可见；\n普通用户只显示 /start。`
+      `✅ 命令菜单已刷新\n管理员菜单（${result.adminCommands} 个命令）仅管理群管理员可见；\n普通用户不显示底部菜单，可手动发送 /start。`
     );
     return true;
   }
