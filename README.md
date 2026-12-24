@@ -132,6 +132,22 @@ https://api.telegram.org/bot你的BOT_TOKEN/setWebhook?url=你的WORKER_URL&secr
 2. 用另一个账号（或让朋友）给机器人私聊发一条消息：对方会先收到真人验证（点「🧩 滑动验证」拖滑块，或点「🧮 答题验证」在聊天里答一道算术题），通过后管理群里多出一个以对方名字命名的话题，里面有他的资料卡片和这条消息。验证只做一次，之后直接聊天。
 3. 在话题里回复一句，对方应该能收到。
 
+## 老用户升级
+
+已经部署在用的，按你的部署方式升级，数据（用户资料、话题对应、封禁名单、屏蔽词、验证状态）都存在你自己的 KV 里，升级不会丢：
+
+**手动粘贴部署的**：把新版 `worker.js` 全部复制，粘贴到 Worker 的 Edit code 里重新 Deploy 就行。原有绑定和密钥不用动。可选新增两样：想启用 CAS 就在后台 Variables 里加 `CAS_API_KEY` 密钥；想让反广告缓存走 D1 就建一个 D1 数据库并以 `BOT_DB` 绑定（不绑自动退回 KV，功能一样）。
+
+**Fork 部署的**：在 GitHub 打开你的 Fork 点 **Sync fork**，Cloudflare 自动重新部署。同步提示 `wrangler.toml` 冲突时，保留你自己填的那份值。
+
+**想从手动切换到 Fork**（以后一键同步）：Fork 本仓库，把 `wrangler.toml` 里的占位值填成你现有的 `ADMIN_CHAT_ID`、KV 命名空间 ID（和 D1 ID），然后在 Cloudflare 打开你现有的 Worker → **Settings** → **Build** 连接你 Fork 的仓库。连的是同一个 Worker，地址和 webhook 都不变，之后点 Sync fork 就能更新。
+
+升级后注意三点：
+
+- 命令菜单和 webhook 订阅（新增的表情回应事件）会在第一次收到消息时自动刷新，不用手动跑 `/setmenu` 或重设 webhook。
+- 反广告拦截默认开启（标准档），不想用在管理群发 `/antispam` 调低或关闭；屏蔽词预设组默认不启用，你现有的词表不会被默认词覆盖。
+- 万一新版有问题，Cloudflare 后台 Worker → **Deployments** 里可以一键回滚到上一版；手动部署的也可以把旧 `worker.js` 重新粘贴回去。
+
 ## 常用命令
 
 ### 用户命令（私聊机器人）

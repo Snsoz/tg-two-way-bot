@@ -135,6 +135,22 @@ The menu also re-registers itself automatically the first time the Worker runs a
 2. Use another account (or ask a friend) to send the bot a private message: they will first get the human verification (tap the slider button to drag the puzzle, or the quiz button to answer one arithmetic question in chat). After passing, the admin group gains a topic named after them, containing their info card and the message. Verification is only done once; after that they just chat.
 3. Reply in the topic — they should receive it.
 
+## Upgrading an existing deployment
+
+Your data (profiles, topic mappings, ban list, blocked words, verification status) lives in your own KV and survives upgrades. Pick the path matching how you deployed:
+
+**Manual paste**: copy the new `worker.js` in full, paste it into the Worker's Edit code, and Deploy again. Existing bindings and secrets stay as they are. Two optional additions: add the `CAS_API_KEY` secret under Variables to enable CAS, and create a D1 database bound as `BOT_DB` to move the anti-spam cache to D1 (without it, KV is used with identical behavior).
+
+**Fork deployment**: open your Fork on GitHub and click **Sync fork**; Cloudflare redeploys automatically. If syncing reports a `wrangler.toml` conflict, keep the version with your own values.
+
+**Switching from manual to Fork** (for one-click updates later): fork this repo, fill `wrangler.toml` with your existing `ADMIN_CHAT_ID`, KV namespace ID (and D1 ID), then in Cloudflare open your existing Worker → **Settings** → **Build** and connect your Fork. It's the same Worker, so the URL and webhook don't change; from then on, Sync fork updates it.
+
+Three things to know after upgrading:
+
+- The command menu and webhook subscription (including the new reaction events) refresh automatically on the first incoming message — no need to run `/setmenu` or reset the webhook.
+- Anti-spam checks are on by default (Standard level); send `/antispam` in the admin group to lower or turn them off. Preset word groups are off by default, and your existing word list is never overwritten by the defaults.
+- If the new version misbehaves, roll back in one click under Worker → **Deployments** in the Cloudflare dashboard; manual deployments can also just paste the old `worker.js` back.
+
 ## Commands
 
 ### User commands (private chat with the bot)
